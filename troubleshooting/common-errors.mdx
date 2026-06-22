@@ -1,0 +1,236 @@
+---
+title: "Symphony Error Reference: Startup, Config, and Runtime"
+sidebarTitle: "Common Errors"
+description: "Diagnose and resolve common Symphony errors: missing flags, invalid API keys, stall timeouts, hard stops, and authentication failures."
+---
+
+Symphony surfaces errors at several layers: CLI startup checks that run before the pipeline begins, configuration validation that rejects malformed or incomplete `WORKFLOW.md` values, and runtime conditions that emerge while agents are actively processing issues. The sections below map each common error to its root cause and the fastest path to resolution.
+
+<Accordion title='"Refusing to start without --acknowledge-high-trust-preview"'>
+**Cause:** Symphony enforces a required safety acknowledgement flag before it will launch. Without it, the process exits immediately with a non-zero code.
+
+Symphony runs coding agents autonomously with full access to your repository and potentially your shell credentials. The flag confirms you are operating in a trusted environment and understand the implications.
+
+**Fix:** Add `--acknowledge-high-trust-preview` to your startup command:
+
+```bash
+symphony ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+If you omit the workflow path, Symphony defaults to `./WORKFLOW.md` in the current directory:
+
+```bash
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+<Warning>
+  This flag cannot be bypassed or configured away. It is required on every Symphony invocation.
+</Warning>
+</Accordion>
+
+<Accordion title='"Cannot find WORKFLOW.md" or file not found'>
+**Cause:** Symphony cannot locate the workflow definition file at the path it resolved. By default, Symphony looks for `./WORKFLOW.md` relative to the current working directory.
+
+Common triggers include running Symphony from a subdirectory instead of the repository root, or passing a relative path that resolves incorrectly.
+
+**Fix:** Run Symphony from the repository root:
+
+```bash
+cd /path/to/your-repo
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+Or pass an explicit absolute path to the workflow file:
+
+```bash
+symphony /path/to/your-repo/WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+<Note>
+  Symphony does not generate `WORKFLOW.md` for you. The file must already exist in your repository. See the [Quickstart](/quickstart) guide for a minimal template.
+</Note>
+</Accordion>
+
+<Accordion title='"LINEAR_API_KEY is missing or invalid"'>
+**Cause:** The `tracker.api_key` field in `WORKFLOW.md` references an environment variable that is not set, or the resolved key value is empty or rejected by the Linear API.
+
+The error code is `missing_tracker_api_key` or `tracker_credentials_missing`.
+
+**Fix:** Export the key in your shell before starting Symphony:
+
+```bash
+export LINEAR_API_KEY=lin_api_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+Verify your `WORKFLOW.md` uses the variable reference syntax rather than a hardcoded value:
+
+```yaml
+tracker:
+  kind: linear
+  api_key: $LINEAR_API_KEY
+  project_slug: your-project-slug
+```
+
+<Warning>
+  Never commit a raw API key into `WORKFLOW.md`. Always use the `$VARIABLE_NAME` reference form so the value comes from the environment at runtime.
+</Warning>
+
+If the key is set but still rejected, confirm it is a valid Linear Personal API key (begins with `lin_api_`) and has not been revoked in the [Linear API settings](https://linear.app/settings/api).
+</Accordion>
+
+<Accordion title="No issues being dispatched">
+**Cause:** Symphony is running but not picking up any issues. There are several possible reasons:
+
+- No issues in Linear match the `active_states` list in your `WORKFLOW.md`
+- The `tracker.project_slug` does not match the issue identifier prefix in Linear
+- The `agent.max_concurrent_agents` limit is already reached by in-flight work
+
+**Diagnose:** Check the current pipeline status:
+
+```bash
+symphonyctl state
+```
+
+Then verify your configuration covers these common culprits:
+
+1. **State mismatch** — The default `active_states` are `Todo`, `In Progress`, `In Review`, and `Resume`. If your Linear workflow uses different state names, add them to your `WORKFLOW.md`:
+
+   ```yaml
+   tracker:
+     active_states:
+       - "Ready for Dev"
+       - "In Progress"
+   ```
+
+2. **Project slug mismatch** — The `project_slug` must match the prefix that Linear uses for issue identifiers. If your issues are numbered `ACME-123`, your slug is `ACME`:
+
+   ```yaml
+   tracker:
+     project_slug: ACME
+   ```
+
+3. **Concurrency cap reached** — Symphony dispatches at most `agent.max_concurrent_agents` issues simultaneously (default: 10). If all slots are occupied, new issues wait until a slot opens.
+
+<Tip>
+  The dashboard at `http://localhost:PORT` shows live running, queued, and completed counts, making it easy to see whether the concurrency ceiling is the bottleneck.
+</Tip>
+</Accordion>
+
+<Accordion title="Agent stall / timeout">
+**Cause:** The running agent has not produced output for longer than `codex.stall_timeout_ms` (default: 300,000 ms / 5 minutes). Symphony detects the silence, marks the session as stalled (`codex_session_stalled`), and schedules the issue for retry.
+
+**Fix:** If legitimate work on an issue takes longer than five minutes between agent messages — for example, running a full test suite or a slow build — increase the stall timeout in `WORKFLOW.md`:
+
+```yaml
+codex:
+  stall_timeout_ms: 600000   # 10 minutes
+```
+
+For review lanes that use a slower model such as Claude, a longer timeout is often appropriate:
+
+```yaml
+codex:
+  stall_timeout_ms: 900000   # 15 minutes
+```
+
+<Note>
+  Stalled issues are automatically retried by Symphony up to `agent.max_retry_attempts` times (default: 5) with exponential backoff before being parked. You do not need to intervene unless the issue repeatedly stalls.
+</Note>
+
+If an agent consistently stalls on the same issue, check the dashboard logs for the last tool call or output to identify what the agent was attempting.
+</Accordion>
+
+<Accordion title="Dashboard returns 401 Unauthorized on mutating routes">
+**Cause:** `SYMPHONY_OPERATOR_TOKEN` is configured but the token was not supplied in the request. Read-only dashboard routes are open to anyone; mutating routes (retries, pauses, stops) require the token.
+
+`symphonyctl` reads `SYMPHONY_OPERATOR_TOKEN` from the environment automatically, so the most common cause is that the variable is set when Symphony starts but not exported in the shell where you are running `symphonyctl`.
+
+**Fix:** Export the token in your current shell session:
+
+```bash
+export SYMPHONY_OPERATOR_TOKEN=your-secret-token
+symphonyctl state
+```
+
+Or pass the token inline for a one-off command:
+
+```bash
+symphonyctl intent retry_once --issue PROJ-123 --reason "Retrying" --operator-token your-secret-token
+```
+</Accordion>
+
+<Accordion title="Dashboard returns 403 operator_auth_unconfigured">
+**Cause:** A mutating route was called but `SYMPHONY_OPERATOR_TOKEN` was never set when Symphony started. Symphony refuses the request with `operator_auth_unconfigured` rather than allow unauthenticated mutations.
+
+**Fix:** Set the token before starting Symphony and keep it exported for `symphonyctl`:
+
+```bash
+export SYMPHONY_OPERATOR_TOKEN=your-secret-token
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+<Tip>
+  Add `export SYMPHONY_OPERATOR_TOKEN=...` to your shell profile or a `.env` file sourced before launching Symphony so the variable is always available to both the server and `symphonyctl`.
+</Tip>
+</Accordion>
+
+<Accordion title="Agent reaches STALLED state (max iterations or no-progress turns)">
+**Cause:** The agent exceeded one of the `hard_stops` limits before completing the issue:
+
+- `hard_stops.max_iterations` (default: 20 turns) — the total number of agent turns allowed per run
+- `hard_stops.no_progress_turns` (default: 3) — consecutive turns where no meaningful progress was detected
+
+When either limit is reached, Symphony parks the issue in a `STALLED` state rather than retrying automatically.
+
+**Fix:** Review the issue in the dashboard to understand where the agent stopped, then use `symphonyctl` to retry after making any necessary adjustments:
+
+```bash
+symphonyctl intent retry_once --issue PROJ-123 --reason "Reviewed stall — retrying with updated context"
+```
+
+If you are consistently hitting the iterations limit on complex issues, raise it in `WORKFLOW.md`:
+
+```yaml
+hard_stops:
+  max_iterations: 40
+  no_progress_turns: 5
+```
+
+<Warning>
+  Raising `max_iterations` increases the token and cost exposure per issue. Review the `hard_stops.max_dollar_budget_usd` field (default: $50) to set a complementary cost ceiling.
+</Warning>
+</Accordion>
+
+<Accordion title="Node.js version error">
+**Cause:** Symphony requires Node.js version 22 or later. Running it under an older Node.js version produces a startup error, typically a syntax error or an unsupported runtime feature message.
+
+**Fix:** Install and activate Node.js 22 or later. Using `nvm` is the fastest path:
+
+```bash
+nvm install 22
+nvm use 22
+node --version   # should print v22.x.x or higher
+```
+
+Then reinstall Symphony if needed:
+
+```bash
+npm install -g symphony-ts
+```
+
+<CodeGroup>
+```bash nvm
+nvm install 22 && nvm use 22
+```
+
+```bash Homebrew (macOS)
+brew install node@22
+brew link --overwrite node@22
+```
+
+```bash Direct download
+# Visit https://nodejs.org and download the v22 LTS installer
+```
+</CodeGroup>
+</Accordion>

@@ -1,0 +1,117 @@
+---
+title: "Symphony Retry Behavior and Recovery After Agent Failures"
+sidebarTitle: "Retry & Recovery"
+description: "Learn how Symphony retries failed agent runs with exponential back-off, recovers from crashes using state replay, and surfaces hard stops for operators."
+---
+
+Symphony is designed to run for long periods unattended, which means it needs clear strategies for handling failures — both transient errors that can be retried automatically, and hard stops that require operator judgment. When an agent run fails, Symphony queues the issue for a retry with exponential back-off rather than giving up immediately or hammering the agent in a tight loop. When Symphony itself crashes and restarts, it replays an internal journal to restore state and avoid duplicate side effects. This page explains both mechanisms and how to tune them for your environment.
+
+## Automatic retries with exponential back-off
+
+When an agent run fails due to a transient error (a timeout, a crashed agent process, a network failure), Symphony moves the issue into a retry queue. Each subsequent attempt waits longer than the last, up to a configured maximum:
+
+- **Default max attempts:** 5 (`agent.max_retry_attempts`)
+- **Default max back-off:** 5 minutes / 300,000 ms (`agent.max_retry_backoff_ms`)
+
+You can tune both values in your `WORKFLOW.md` frontmatter:
+
+```yaml
+agent:
+  max_retry_attempts: 3
+  max_retry_backoff_ms: 600000
+```
+
+The example above limits retries to 3 attempts and caps the back-off at 10 minutes — useful when your workflow calls external APIs that enforce longer rate-limit windows.
+
+<Tip>
+  Increase `agent.max_retry_backoff_ms` for workflows that interact with external services that may have rate limits or extended recovery windows. A 10–30 minute cap gives rate-limited APIs time to reset before Symphony tries again.
+</Tip>
+
+When an issue exhausts all retry attempts without succeeding, it moves to a `failed` terminal state. You can see failed issues in the dashboard at `http://localhost:PORT` or via `symphonyctl state`.
+
+## Checking retry and failure status
+
+<CodeGroup>
+
+```bash symphonyctl
+# Get a text summary including running, retrying, and failed counts
+symphonyctl state
+```
+
+```bash curl
+# Get the full runtime snapshot as JSON
+curl http://localhost:4321/api/v1/state
+```
+
+</CodeGroup>
+
+The `symphonyctl state` output shows aggregate counts and per-issue details:
+
+```
+running=2 retrying=1 completed=14 failed=0
+running:
+  PROJ-45 stage=implementation tracker=In Progress
+  PROJ-51 stage=implementation tracker=In Progress
+```
+
+## Crash recovery
+
+Symphony writes an internal append-only journal as it operates. If the process crashes or is restarted, Symphony replays this journal on startup to restore in-flight state without re-dispatching work that was already claimed.
+
+On restart, Symphony reconciles in-flight runs against the journal:
+
+- **Non-expired leases:** issues that were recently claimed stay claimed and continue without re-dispatch.
+- **Expired leases:** issues whose claim has lapsed (for example, after a long crash window) may be re-dispatched.
+
+<Note>
+  Symphony distinguishes between retriable failures (transient errors like timeouts and agent crashes) and hard stops (budget exhaustion, iteration limits, no-progress detection). Transient failures go through the automatic retry queue. Hard stops always put the issue in a `PAUSED` state and require operator review before the issue can continue.
+</Note>
+
+## Hard-stop pauses vs. failures
+
+A hard stop is not the same as a failure. When Symphony triggers a hard stop — because an issue hit the token budget, dollar budget, or maximum iterations — it moves the issue to a `PAUSED` state and stops dispatching it automatically. The retry queue is **not** used for paused issues.
+
+Hard-stop conditions include:
+
+| Condition | Default threshold |
+|---|---|
+| Maximum turns per run | 20 (`hard_stops.max_iterations`) |
+| No-progress turns | 3 consecutive unchanged turns |
+| Token budget | 1,000,000 tokens per unit |
+| Dollar budget | $50 per unit |
+
+To continue work on a paused issue, an operator must review it and re-dispatch it manually:
+
+```bash
+symphonyctl intent retry --issue PROJ-123 --reason "Reviewed output, approved to continue"
+```
+
+You can also pause and resume the entire pipeline:
+
+```bash
+# Pause all new dispatches
+symphonyctl pause --reason "Reviewing batch before next run"
+
+# Resume after review
+symphonyctl resume --reason "Batch reviewed and approved"
+```
+
+<Warning>
+  Do not mistake a `PAUSED` issue for a failed one. Paused issues have hit a configured ceiling and are waiting for operator input. Failed issues have exhausted their retry attempts and will not be dispatched again without an explicit `retry` intent.
+</Warning>
+
+## Operator-initiated retries
+
+You can manually retry any failed or paused issue using `symphonyctl`:
+
+```bash
+symphonyctl intent retry --issue PROJ-123 --reason "Reviewed and approved to retry"
+```
+
+For failed issues that should not be retried, use the `skip` intent to release them:
+
+```bash
+symphonyctl intent skip --issue PROJ-123 --reason "Deprioritized after review"
+```
+
+Both commands require `SYMPHONY_OPERATOR_TOKEN` to be set in your environment.

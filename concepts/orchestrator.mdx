@@ -1,0 +1,198 @@
+---
+title: "The Orchestrator: Dispatch, Concurrency, and Retries"
+sidebarTitle: "Orchestrator"
+description: "How Symphony's orchestrator manages concurrent agent runs, handles retries with exponential back-off, and recovers from crashes without needing a database."
+---
+
+The orchestrator is the heart of Symphony. It owns the poll loop, makes every dispatch decision, manages the retry queue, maintains the authoritative in-memory state of every running and pending issue, and ensures the system remains consistent after crashes or configuration changes. All worker outcomes flow back through the orchestrator, which converts them into explicit state transitions rather than letting workers mutate shared state directly.
+
+<Note>
+  The orchestrator does not prescribe business logic for how to edit tickets, open PRs, or post comments. That logic lives in the WORKFLOW.md prompt and the coding agent's tooling. The orchestrator's job is to run the right agent at the right time, bounded by the limits you configure.
+</Note>
+
+---
+
+## Dispatch
+
+On every poll tick, the orchestrator follows a fixed sequence before dispatching any work:
+
+<Steps>
+  <Step title="Reconcile running issues">
+    Before looking at new work, the orchestrator checks all currently running agents. It kills stalled sessions and refreshes issue states from Linear to catch issues that have moved to terminal or non-active states while an agent was running.
+  </Step>
+  <Step title="Validate dispatch config">
+    The orchestrator re-reads and validates `WORKFLOW.md`. If validation fails — missing `api_key`, invalid `tracker.kind`, empty `codex.command` — dispatch is skipped for this tick, but reconciliation already ran so active agents are unaffected.
+  </Step>
+  <Step title="Fetch candidate issues">
+    Symphony fetches all issues from Linear whose state matches your `tracker.active_states` list. Issues are sorted by priority, then age, then identifier for stable ordering.
+  </Step>
+  <Step title="Dispatch eligible issues">
+    The orchestrator walks the sorted candidate list and dispatches each eligible issue until it runs out of concurrency slots. Issues already running or claimed are skipped automatically.
+  </Step>
+</Steps>
+
+---
+
+## Concurrency Control
+
+Symphony limits how many agents run simultaneously at both the global and per-state level.
+
+**Global limit** — `agent.max_concurrent_agents` (default **10**)
+
+```yaml
+agent:
+  max_concurrent_agents: 10
+```
+
+Available slots are computed as `max(max_concurrent_agents - running_count, 0)`. Once all slots are filled, additional candidates wait until a slot frees up on the next tick.
+
+**Per-state overrides** — `agent.max_concurrent_agents_by_state`
+
+You can cap the number of agents working on issues in a specific tracker state, independently of the global limit. State keys are matched case-insensitively after trimming.
+
+```yaml
+agent:
+  max_concurrent_agents: 10
+  max_concurrent_agents_by_state:
+    In Review: 2
+    Todo: 5
+```
+
+In the example above, at most 2 agents may work on **In Review** issues at once, at most 5 on **Todo** issues, and the global cap of 10 applies across all states combined.
+
+<Tip>
+  Use per-state limits to prevent expensive review lanes from consuming all concurrency slots and starving implementation work.
+</Tip>
+
+---
+
+## Retries
+
+When an agent worker exits abnormally — due to a crash, timeout, or unhandled error — the orchestrator places the issue in a retry queue with exponential back-off.
+
+**Back-off formula:**
+
+```
+delay = min(10_000 × 2^(attempt - 1), agent.max_retry_backoff_ms)
+```
+
+| Attempt | Delay |
+|---|---|
+| 1 | 10 seconds |
+| 2 | 20 seconds |
+| 3 | 40 seconds |
+| 4 | 80 seconds |
+| 5+ | capped at `max_retry_backoff_ms` (default 5 minutes) |
+
+Configure the cap in your `WORKFLOW.md`:
+
+```yaml
+agent:
+  max_retry_backoff_ms: 300000   # 5 minutes (default)
+```
+
+When a retry timer fires, the orchestrator re-fetches the issue from Linear to confirm it is still eligible. If the issue has moved to a terminal state or is no longer in `active_states`, the orchestrator releases the claim instead of re-dispatching.
+
+**Normal exit → continuation retry:** When a worker exits cleanly after exhausting its turn budget, the orchestrator schedules a short **1-second continuation check**. If the issue is still active, a new worker session starts on the same workspace. This allows multi-session work on a single issue without requiring an abnormal exit.
+
+---
+
+## Runtime State
+
+The orchestrator maintains authoritative in-memory state. No external database is required during normal operation.
+
+<CardGroup cols={2}>
+  <Card title="running" icon="play">
+    Map of `issue_id → running entry`. Each entry tracks the worker handle, session metadata, token counters, and last event timestamp.
+  </Card>
+  <Card title="claimed" icon="lock">
+    Set of issue IDs that are either running or queued for retry. Prevents duplicate dispatch within a tick.
+  </Card>
+  <Card title="retry_attempts" icon="rotate-right">
+    Map of `issue_id → RetryEntry`. Each entry records the attempt number, scheduled time, and last error.
+  </Card>
+  <Card title="completed" icon="check">
+    Set of issue IDs that have exited normally. Bookkeeping only — not used for dispatch gating.
+  </Card>
+</CardGroup>
+
+You can inspect live orchestrator state through the dashboard API or `symphonyctl`:
+
+```bash
+# HTTP API
+GET /api/v1/state
+
+# CLI
+symphonyctl state
+```
+
+The response includes running rows with per-issue session metadata, retry queue entries, aggregate token totals, and the latest rate-limit snapshot from the coding agent.
+
+---
+
+## Recovery After Restart
+
+Symphony does not require a persistent database. After a crash or restart, the orchestrator recovers using the issue tracker and the preserved workspace directories on disk.
+
+On restart, the orchestrator follows a fixed recovery sequence before its first poll tick:
+
+<Steps>
+  <Step title="Startup terminal cleanup">
+    Symphony queries Linear for all terminal-state issues and removes their workspace directories, clearing out stale workspaces.
+  </Step>
+  <Step title="Resume polling">
+    The orchestrator begins the normal poll loop. Issues that are still in an active tracker state will be re-dispatched on the first eligible tick.
+  </Step>
+</Steps>
+
+Because workspace directories are preserved across restarts, re-dispatching an issue does not lose the agent's prior working context. The `before_run` hook can synchronize state (for example, pulling the latest branch) before the agent starts its next session.
+
+---
+
+## Operator Control
+
+You can interact with the orchestrator at runtime without restarting Symphony.
+
+<Tabs>
+  <Tab title="symphonyctl">
+    ```bash
+    # Pause the entire dispatch pipeline
+    symphonyctl pause
+
+    # Resume dispatch
+    symphonyctl resume
+
+    # Stop a specific issue's running agent
+    symphonyctl stop PROJ-123
+
+    # View current orchestrator state
+    symphonyctl state
+    ```
+  </Tab>
+  <Tab title="HTTP API">
+    All mutating routes require `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN`.
+
+    ```bash
+    # Pause dispatch
+    curl -X POST http://localhost:4321/api/v1/pipeline/pause \
+      -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN"
+
+    # Resume dispatch
+    curl -X POST http://localhost:4321/api/v1/pipeline/resume \
+      -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN"
+
+    # Stop a specific issue
+    curl -X POST http://localhost:4321/api/v1/issues/PROJ-123/stop \
+      -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN"
+
+    # Read state (no auth required)
+    curl http://localhost:4321/api/v1/state
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  The HTTP server binds to loopback (`127.0.0.1`) by default. Setting `server.host: "0.0.0.0"` exposes mutating routes to the network. Only do this on a trusted network segment.
+</Warning>
+
+Pausing the pipeline stops new dispatches on the next tick but does not kill already-running agents. Use `symphonyctl stop <identifier>` to cancel a specific agent immediately.

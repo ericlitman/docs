@@ -1,0 +1,126 @@
+---
+title: "Hard Stop Limits: Budgets and Iteration Ceilings in Symphony"
+sidebarTitle: "Hard Stops"
+description: "Configure Symphony's per-run guardrails: token budgets, dollar spend limits, maximum iterations, and no-progress detection to prevent runaway agent costs."
+---
+
+Hard stops are per-run guardrails that prevent any single agent execution from consuming unbounded resources. Every run is tracked against iteration counts, token usage, and estimated dollar spend. When a limit is crossed, Symphony pauses or stalls the issue and flags it for operator review—no silent runaway spending. Configure these limits conservatively when you first deploy Symphony against a new codebase, then loosen them as you calibrate real run costs.
+
+---
+
+## Configuration fields
+
+<ParamField body="hard_stops.max_iterations" type="number" default="20">
+  The maximum number of agent turns allowed before the run is marked `STALLED`. This mirrors `agent.max_turns` by default—explicitly set `max_iterations` if you want the hard stop ceiling to differ from the normal turn budget.
+
+  ```yaml
+  hard_stops:
+    max_iterations: 30
+  ```
+</ParamField>
+
+<ParamField body="hard_stops.no_progress_turns" type="number" default="3">
+  The number of consecutive turns that produce no meaningful change before Symphony declares a no-progress `STALLED` condition. Set to `0` to disable no-progress detection entirely, which is useful for long initialization phases.
+
+  ```yaml
+  hard_stops:
+    no_progress_turns: 5
+  ```
+</ParamField>
+
+<ParamField body="hard_stops.max_tokens_per_unit" type="number" default="1000000">
+  The maximum cumulative token count across all turns in a single run. When this ceiling is reached, the issue moves to `PAUSED-budget` and waits for operator review. Default is 1,000,000 tokens.
+
+  ```yaml
+  hard_stops:
+    max_tokens_per_unit: 500000
+  ```
+</ParamField>
+
+<ParamField body="hard_stops.max_dollar_budget_usd" type="number" default="50">
+  The maximum estimated dollar spend for a single run. When this ceiling is reached, the issue moves to `PAUSED-budget`. Symphony calculates spend from provider-reported costs or from the `estimated_cost_per_1k_tokens_usd` fallback when dollar data is unavailable.
+
+  ```yaml
+  hard_stops:
+    max_dollar_budget_usd: 25
+  ```
+</ParamField>
+
+<ParamField body="hard_stops.premium_budget_pause_ratio" type="number" default="0.8">
+  Pause proactively when premium model spend reaches this fraction of `max_dollar_budget_usd`. For example, a value of `0.8` pauses the run at 80% of the dollar ceiling, leaving headroom before the hard limit is hit. This is particularly useful for workflows that mix cheap and expensive model tiers.
+
+  ```yaml
+  hard_stops:
+    premium_budget_pause_ratio: 0.9
+  ```
+</ParamField>
+
+<ParamField body="hard_stops.estimated_cost_per_1k_tokens_usd" type="number" default="0.05">
+  The per-1,000-token cost estimate used when a provider reports token counts but not dollar amounts. This fallback keeps dollar-budget tracking functional across providers that omit cost data in their API responses.
+
+  ```yaml
+  hard_stops:
+    estimated_cost_per_1k_tokens_usd: 0.03
+  ```
+</ParamField>
+
+---
+
+## What happens when a limit is hit
+
+<Tabs>
+  <Tab title="STALLED">
+    **Triggered by:** `max_iterations` or `no_progress_turns` being exceeded.
+
+    The issue is marked `STALLED` in Symphony's internal state and moved to your configured `escalation_state` (default: `Blocked`) in Linear. The workspace is preserved. An operator must review the issue and decide whether to re-dispatch it or close it.
+
+    Re-dispatch via `symphonyctl`:
+    ```bash
+    symphonyctl intent retry --issue PROJ-123 --reason "Increased turn budget"
+    ```
+  </Tab>
+  <Tab title="PAUSED-budget">
+    **Triggered by:** `max_tokens_per_unit`, `max_dollar_budget_usd`, or the `premium_budget_pause_ratio` threshold being exceeded.
+
+    The issue is parked with a `PAUSED-budget` label. The workspace is preserved and the run is not retried automatically. An operator reviews the spend, adjusts limits if appropriate, and resumes the issue.
+
+    Resume via `symphonyctl`:
+    ```bash
+    symphonyctl intent retry --issue PROJ-123 --reason "Increased budget ceiling"
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Hard stops protect your API budget. Set them conservatively when first using Symphony with a new codebase—real run costs vary significantly by task complexity and model selection. Review your Symphony dashboard after the first few runs to calibrate appropriate ceilings.
+</Note>
+
+---
+
+## Example configuration
+
+```yaml
+hard_stops:
+  max_iterations: 30
+  no_progress_turns: 5
+  max_tokens_per_unit: 500000
+  max_dollar_budget_usd: 25
+  premium_budget_pause_ratio: 0.9
+  estimated_cost_per_1k_tokens_usd: 0.05
+```
+
+---
+
+## Resuming a paused issue
+
+After reviewing a paused issue and adjusting your `WORKFLOW.md` limits, use `symphonyctl` to re-queue it:
+
+```bash
+symphonyctl intent retry --issue PROJ-123 --reason "Increased token budget to 1M"
+```
+
+Symphony will pick up the issue on the next poll tick and start a fresh run with the updated configuration.
+
+<Tip>
+  You can also temporarily increase the budget for a single re-run by adjusting `WORKFLOW.md` before resuming, then reverting after the run completes. Symphony hot-reloads the config, so no restart is required.
+</Tip>

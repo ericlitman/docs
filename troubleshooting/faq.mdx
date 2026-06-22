@@ -1,0 +1,198 @@
+---
+title: "Symphony Operator FAQ: Concurrency, Restarts, and Control"
+sidebarTitle: "FAQ"
+description: "Answers to common operator questions about Symphony: concurrency, restarts, pipeline pause and resume, agent capabilities, and the trust model."
+---
+
+Symphony's autonomous, multi-issue pipeline model raises questions that don't always fit neatly into a single reference page. This FAQ covers the most frequent operator questions about concurrency, restarts, control flow, agent capabilities, and the trust model that underpins every Symphony deployment.
+
+<Accordion title="Can Symphony run multiple issues at the same time?">
+Yes. Symphony dispatches up to `agent.max_concurrent_agents` issues simultaneously (default: 10). Each issue runs in its own isolated workspace directory so agents never share a working tree.
+
+You can also cap concurrency per Linear state using `agent.max_concurrent_agents_by_state` in `WORKFLOW.md`. This is useful when you want to limit how many issues enter an expensive review stage at once while still running many implementation issues in parallel:
+
+```yaml
+agent:
+  max_concurrent_agents: 10
+  max_concurrent_agents_by_state:
+    "In Review": 2
+```
+
+<Tip>
+  The dashboard at `http://localhost:PORT` shows live per-state counts so you can verify your concurrency limits are behaving as expected.
+</Tip>
+</Accordion>
+
+<Accordion title="What happens when I restart Symphony?">
+Symphony replays its dispatcher journal before resuming normal polling. Non-expired in-flight leases keep issues claimed so they are not dispatched a second time while the previous agent run is still considered in-flight.
+
+Once journal replay is complete, Symphony resumes polling at the normal `polling.interval_ms` cadence (default: 30 seconds). Issues whose leases expired during the downtime are eligible for re-dispatch as though they had never been claimed.
+
+<Note>
+  Restarting Symphony does not cancel work that was already dispatched to an agent. If an agent process is still running independently (unusual in the default setup), you may see duplicate work. In practice the agent process exits when Symphony terminates.
+</Note>
+</Accordion>
+
+<Accordion title="How do I pause the pipeline without stopping Symphony?">
+Use `symphonyctl pause` to halt new dispatches while letting any currently running agents complete their work:
+
+```bash
+symphonyctl pause --reason "Maintenance window — pausing new dispatches"
+```
+
+When you are ready to resume:
+
+```bash
+symphonyctl resume --reason "Maintenance complete"
+```
+
+<Note>
+  Pausing stops Symphony from dispatching new issues. Agents already running continue until they complete, stall, or hit a hard stop. Use `symphonyctl state` to watch the running count drain to zero if you need a fully quiet pipeline before maintenance.
+</Note>
+</Accordion>
+
+<Accordion title="Can agents push to GitHub, open PRs, or call external APIs?">
+Yes, if you configure the agent appropriately. By default, Codex runs in a sandboxed context with limited environment variable inheritance and restricted network access.
+
+**To pass environment variables (like `GH_TOKEN`) to the agent**, configure `codex.command` in `WORKFLOW.md` to inherit all shell environment variables:
+
+```yaml
+codex:
+  command: codex --config shell_environment_policy.inherit=all app-server
+```
+
+**To allow network access during a turn**, configure `codex.turn_sandbox_policy` with `networkAccess: true`:
+
+```yaml
+codex:
+  turn_sandbox_policy:
+    networkAccess: true
+```
+
+<Warning>
+  Granting full environment inheritance and network access gives the agent the same reach as your shell. Only do this in trusted environments where you control who can trigger issues in your Linear project.
+</Warning>
+
+If a specific external CLI (such as `gh`) still cannot find its credentials after enabling inheritance, set that tool's credential via an environment variable before launching Symphony and verify the variable name matches what the CLI expects.
+</Accordion>
+
+<Accordion title="Where are workspaces stored?">
+Workspaces are stored under the path set by `workspace.root` in `WORKFLOW.md`. If you do not set this field, Symphony defaults to a directory named `symphony_workspaces` inside your operating system's temp folder:
+
+```
+<os.tmpdir()>/symphony_workspaces/
+```
+
+Each issue gets its own subdirectory named after its Linear identifier:
+
+```
+/tmp/symphony_workspaces/
+  PROJ-123/
+  PROJ-124/
+  PROJ-125/
+```
+
+To use a persistent location instead of the temp directory, set `workspace.root` explicitly:
+
+```yaml
+workspace:
+  root: ~/code/symphony-workspaces
+```
+
+<Tip>
+  Using a persistent workspace root makes it easier to inspect completed agent runs after the fact, since temp directories may be cleared on system restart.
+</Tip>
+</Accordion>
+
+<Accordion title="How do I stop a specific running issue without stopping the whole pipeline?">
+Use `symphonyctl intent halt` with the issue identifier and a reason:
+
+```bash
+symphonyctl intent halt --issue PROJ-123 --reason "Stopping — requirements changed"
+```
+
+This signals Symphony to terminate the agent run for that issue only. The rest of the pipeline continues dispatching and running other issues normally.
+
+To later re-dispatch the issue, use:
+
+```bash
+symphonyctl intent retry_once --issue PROJ-123 --reason "Ready to retry after requirements update"
+```
+</Accordion>
+
+<Accordion title='What does it mean when an issue is in "anchored" state?'>
+Anchoring lets you pin an issue's position in the dispatch queue relative to other issues. This is useful when a high-priority fix needs to jump the queue or when you want to ensure a risky issue runs only after something else completes.
+
+You can anchor an issue to:
+- **The top of the queue** — dispatched before all un-anchored issues
+- **Above a specific issue** — dispatched before that issue
+- **Below a specific issue** — dispatched after that issue
+
+Anchors expire automatically when the anchored issue is merged, or at a specific date you provide.
+
+```bash
+# Anchor PROJ-123 to the top of the queue until it is merged
+symphonyctl anchor PROJ-123 --top --until-merged
+
+# Anchor PROJ-456 above PROJ-789
+symphonyctl anchor PROJ-456 --above PROJ-789
+
+# Anchor with a date expiry
+symphonyctl anchor PROJ-123 --top --until 2025-09-01
+```
+
+<Note>
+  Anchors affect dispatch priority, not execution priority. An anchored issue still waits for a concurrency slot to open before it is dispatched.
+</Note>
+</Accordion>
+
+<Accordion title="How do I see what's currently running?">
+You have two options:
+
+**Command line** — `symphonyctl state` prints a text summary of the pipeline, including running, retrying, completed, and failed counts:
+
+```bash
+symphonyctl state
+```
+
+**Dashboard** — open `http://localhost:PORT` in your browser (where `PORT` matches `--port` or `server.port` in your `WORKFLOW.md`). The dashboard renders a server-side snapshot on load and then streams live updates via server-sent events so counts stay current without refreshing.
+
+<Tip>
+  The dashboard is the fastest way to spot a stalled agent or an unexpected error because it surfaces per-issue status alongside log excerpts in one view.
+</Tip>
+</Accordion>
+
+<Accordion title="Does Symphony work with agents other than Codex?">
+The primary supported agent runtime is Codex (`codex app-server`). Symphony communicates with the agent over the Codex app-server protocol, so any agent that implements the same protocol can be used by configuring `codex.command` in `WORKFLOW.md`.
+
+Support for additional first-class agent runtimes — including Claude Code scheduling — is on the roadmap but not yet available.
+
+```yaml
+codex:
+  command: codex app-server   # default; change to a compatible runtime if needed
+```
+
+<Note>
+  If you configure an alternative agent runtime via `codex.command`, verify that it implements the Codex app-server protocol before use. Symphony will fail to dispatch issues if the configured binary does not respond to the app-server handshake. You will see a launch failure logged at dispatch time if the binary is incompatible.
+</Note>
+</Accordion>
+
+<Accordion title="What does the --acknowledge-high-trust-preview flag mean?">
+Symphony runs coding agents autonomously with access to your codebase and, depending on your configuration, your shell credentials and network. The `--acknowledge-high-trust-preview` flag is a deliberate, explicit confirmation that you understand this trust model.
+
+Specifically, it signals that:
+
+1. You are running Symphony in an environment you control and trust.
+2. You understand that agents may read, modify, and commit files in the workspace.
+3. You accept responsibility for any actions the agent takes that are permitted by your configuration.
+
+The flag is **required on every invocation** and cannot be set via `WORKFLOW.md` or an environment variable — it must appear on the command line each time:
+
+```bash
+symphony ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+<Warning>
+  Do not run Symphony in shared or multi-tenant environments where untrusted users can submit issues to the Linear project Symphony is watching, unless you have additional access controls in place. An issue description is effectively a prompt that the agent will act on.
+</Warning>
+</Accordion>

@@ -1,0 +1,283 @@
+---
+title: "symphonyctl Reference: Operator Control CLI for Symphony"
+sidebarTitle: "symphonyctl"
+description: "Reference for symphonyctl commands: view pipeline state, pause and resume, send intent verbs to issues, manage anchors, and control dispatch fencing."
+---
+
+`symphonyctl` is the command-line client for controlling a running Symphony instance via its dashboard HTTP API. Every command is a thin wrapper around an HTTP call — no business logic lives in the client itself. By default, all commands communicate with the dashboard at `http://127.0.0.1:4321`, which matches the default `server.port` in a standard `WORKFLOW.md`. You can override the target URL globally with an environment variable or per-invocation with a flag.
+
+## Global Options
+
+These options apply to every `symphonyctl` command.
+
+<ParamField path="--base-url <url>" type="string">
+  Dashboard base URL. Defaults to `http://127.0.0.1:4321`, or the value of the `SYMPHONYCTL_BASE_URL` environment variable if set. Trailing slashes are stripped automatically.
+</ParamField>
+
+<ParamField path="--operator-token <token>" type="string">
+  Operator bearer token sent as `Authorization: Bearer <token>` on mutating requests. Defaults to the value of the `SYMPHONY_OPERATOR_TOKEN` environment variable. Required for all commands that change pipeline state.
+</ParamField>
+
+## Commands
+
+### state
+
+Fetch a live summary of the pipeline from `GET /api/v1/state` and print it to stdout.
+
+```bash
+symphonyctl state
+```
+
+Example output:
+
+```
+running=3 retrying=1 completed=42 failed=2
+running:
+  PROJ-101 stage=implementation tracker=In Progress
+  PROJ-102 stage=review tracker=In Review
+  PROJ-103 stage=implementation tracker=Todo
+```
+
+The summary includes counts for all pipeline states, a list of currently running issues with their stage and tracker state, any issues that require an explicit `resume` intent before they will dispatch again, and any active anchors with their placement, expiry, and provenance.
+
+---
+
+### preflight
+
+Verify operator authentication by calling `GET /api/v1/operator/whoami`. Use this to confirm your token is valid before running a batch of mutating commands.
+
+```bash
+symphonyctl preflight
+symphonyctl preflight --operator-token your-token
+```
+
+On success, the command prints the authenticated actor identity:
+
+```
+operator auth ok: operator@hostname#session
+```
+
+---
+
+### intent
+
+Send a control verb to a specific issue by posting to `POST /api/v1/intents`. Both `--issue` and `--reason` are required.
+
+<ParamField path="<verb>" type="string" required>
+  The intent verb to apply. Available verbs: `park`, `release`, `anchor`, `unanchor`, `halt`, `retry_once`, `rework_with_hint`, `escalate_human`, `resume`.
+</ParamField>
+
+<ParamField path="--issue <id>" type="string" required>
+  The issue identifier (e.g. `PROJ-123`) or UUID to target.
+</ParamField>
+
+<ParamField path="--reason <text>" type="string" required>
+  Human-readable reason for the intent. Recorded in the intent journal and surfaced in operator-attribution log lines.
+</ParamField>
+
+<ParamField path="--hint <text>" type="string">
+  Optional hint passed to the agent for `rework_with_hint` verbs. Ignored by verbs that do not consume a hint.
+</ParamField>
+
+<ParamField path="--stage <stage>" type="string">
+  Optional stage name to scope the intent to a specific pipeline stage.
+</ParamField>
+
+<ParamField path="--fence <seq>" type="number">
+  Optional positive integer park-generation fence. The intent is rejected with `rejected_stale` if the issue's current park generation does not match, preventing race conditions between concurrent operator actions.
+</ParamField>
+
+<CodeGroup>
+
+```bash Retry an issue once
+symphonyctl intent retry_once --issue PROJ-123 --reason "Manual retry after review"
+```
+
+```bash Halt a runaway agent
+symphonyctl intent halt --issue PROJ-123 --reason "Stopping runaway agent"
+```
+
+```bash Park an issue
+symphonyctl intent park --issue PROJ-123 --reason "Waiting for dependency"
+```
+
+```bash Resume a paused issue
+symphonyctl intent resume --issue PROJ-123 --reason "Dependency resolved"
+```
+
+```bash Rework with a hint
+symphonyctl intent rework_with_hint --issue PROJ-123 \
+  --reason "Needs different approach" \
+  --hint "Use the existing auth middleware instead of rolling your own"
+```
+
+```bash Release a parked issue
+symphonyctl intent release --issue PROJ-123 --reason "Unblocked after review"
+```
+
+</CodeGroup>
+
+<Note>
+  Intent verbs are idempotent: re-posting a verb that would not change state records a `no_op` result and does not fire side effects twice. All intents are attributed to the actor identified by your operator token, so every state change has a traceable author in the journal.
+</Note>
+
+---
+
+### anchor / unanchor
+
+Control dispatch priority for a specific issue. Anchoring pins an issue to a position in the dispatch queue and keeps it there until a specified expiry condition is met. `unanchor` removes an existing anchor.
+
+**Placement flags** (exactly one required for `anchor`):
+
+<ParamField path="--top" type="flag">
+  Pin the issue to the top of the dispatch queue, ahead of all other issues.
+</ParamField>
+
+<ParamField path="--above <ref>" type="string">
+  Position the issue immediately above the issue identified by `<ref>` in the queue.
+</ParamField>
+
+<ParamField path="--below <ref>" type="string">
+  Position the issue immediately below the issue identified by `<ref>` in the queue.
+</ParamField>
+
+**Expiry flags** (exactly one required for `anchor`):
+
+<ParamField path="--until-merged" type="flag">
+  Keep the anchor active until the issue's pull request is merged.
+</ParamField>
+
+<ParamField path="--until <iso-timestamp>" type="string">
+  Keep the anchor active until the given ISO 8601 timestamp (e.g. `2025-12-31T23:59:59Z`).
+</ParamField>
+
+<ParamField path="--reason <text>" type="string">
+  Optional reason recorded in the intent journal for both `anchor` and `unanchor`.
+</ParamField>
+
+<CodeGroup>
+
+```bash Pin to top of queue until merged
+symphonyctl anchor PROJ-123 --top --until-merged
+```
+
+```bash Anchor above another issue until a specific date
+symphonyctl anchor PROJ-123 --above PROJ-100 --until 2025-12-31T23:59:59Z
+```
+
+```bash Anchor below another issue until merged
+symphonyctl anchor PROJ-123 --below PROJ-456 --until-merged --reason "Depends on PROJ-456"
+```
+
+```bash Remove an anchor
+symphonyctl unanchor PROJ-123 --reason "No longer priority"
+```
+
+</CodeGroup>
+
+---
+
+### pause / resume
+
+Pause or resume the entire pipeline by posting to `POST /api/v1/pipeline/pause` or `POST /api/v1/pipeline/resume`. When paused, Symphony stops dispatching new agent runs; in-flight runs continue to completion.
+
+<ParamField path="--reason <text>" type="string">
+  Human-readable reason recorded in the pipeline event log. Defaults to `pipeline pause via symphonyctl` or `pipeline resume via symphonyctl` if omitted.
+</ParamField>
+
+<CodeGroup>
+
+```bash Pause the pipeline
+symphonyctl pause --reason "Maintenance window"
+```
+
+```bash Resume the pipeline
+symphonyctl resume --reason "Maintenance complete"
+```
+
+</CodeGroup>
+
+---
+
+### stop
+
+Issue an emergency hard stop of the pipeline via `POST /api/v1/pipeline/stop`. The `--hard` flag is required as an explicit confirmation that this is an intentional emergency action.
+
+<ParamField path="--hard" type="flag" required>
+  Required confirmation flag. `stop` refuses to run without it.
+</ParamField>
+
+<ParamField path="--reason <text>" type="string">
+  Human-readable reason recorded in the pipeline event log. Defaults to `emergency stop via symphonyctl` if omitted.
+</ParamField>
+
+```bash
+symphonyctl stop --hard --reason "Critical issue detected"
+```
+
+<Accordion title="Cold-shell hard stop (no symphonyctl installed)">
+  If `symphonyctl` is not available, you can issue an emergency stop directly with `curl`:
+
+  ```bash
+  curl -fsS -X POST "${SYMPHONYCTL_BASE_URL:-http://127.0.0.1:4321}/api/v1/pipeline/stop" \
+    -H 'content-type: application/json' \
+    -H "authorization: Bearer ${SYMPHONY_OPERATOR_TOKEN}" \
+    --data '{"reason":"emergency stop from shell"}'
+  ```
+</Accordion>
+
+<Warning>
+  `stop` is an emergency operation. It does not wait for in-flight agent runs to finish gracefully. Use `pause` when you want to halt new dispatches while letting current runs complete.
+</Warning>
+
+---
+
+### fence / unfence
+
+Restrict dispatch to only a specific set of issues (fence), or remove an existing restriction (unfence). While a fence is active, Symphony only dispatches issues whose identifiers appear in the allowlist.
+
+<ParamField path="<issue...>" type="string[]" required>
+  One or more issue identifiers to allow through the fence. At least one is required.
+</ParamField>
+
+<ParamField path="--reason <text>" type="string">
+  Human-readable reason recorded with the fence. Defaults to `dispatch fence via symphonyctl` if omitted. Note: `unfence` does not accept `--reason`.
+</ParamField>
+
+<CodeGroup>
+
+```bash Restrict dispatch to two issues
+symphonyctl fence PROJ-101 PROJ-102 --reason "Focused sprint"
+```
+
+```bash Single-issue fence
+symphonyctl fence PROJ-101 --reason "Hotfix only"
+```
+
+```bash Remove the fence
+symphonyctl unfence
+```
+
+</CodeGroup>
+
+---
+
+## Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Command succeeded. |
+| `1` | HTTP request failed or the server returned a non-200 response. |
+| `2` | Usage error (unknown command, missing required flag) or missing operator token for a mutating command. |
+
+<Note>
+  All mutating commands — `intent`, `anchor`, `unanchor`, `pause`, `resume`, `stop`, `fence`, and `unfence` — require an operator token. Pass it via the `SYMPHONY_OPERATOR_TOKEN` environment variable or the `--operator-token` flag. If the token is absent, `symphonyctl` exits with code `2` before making any HTTP request.
+</Note>
+
+<Tip>
+  Set `SYMPHONYCTL_BASE_URL` in your shell profile if your Symphony dashboard runs on a non-default port or host, so you never need to pass `--base-url` manually:
+
+  ```bash
+  export SYMPHONYCTL_BASE_URL=http://127.0.0.1:4321
+  ```
+</Tip>

@@ -1,0 +1,147 @@
+---
+title: "Agent & Concurrency Configuration Reference for Symphony"
+sidebarTitle: "Agent"
+description: "Control how many issues Symphony runs simultaneously, set per-state concurrency limits, configure the Codex agent command, and tune retry behavior."
+---
+
+The `agent` and `codex` sections of your `WORKFLOW.md` control how Symphony manages concurrent work and how it launches, monitors, and retries the underlying Codex agent process. Tuning these settings lets you balance throughput against cost and API rate limits, and adjust fault tolerance for long-running or slow agent turns.
+
+---
+
+## Concurrency
+
+<ParamField body="agent.max_concurrent_agents" type="number" default="10">
+  The maximum number of issues Symphony processes simultaneously across all states. When the limit is reached, newly eligible issues wait in queue until an active run completes.
+
+  ```yaml
+  agent:
+    max_concurrent_agents: 5
+  ```
+</ParamField>
+
+<ParamField body="agent.max_concurrent_agents_by_state" type="object" default="{}">
+  Per-state concurrency overrides. When set, the per-state cap takes precedence over `max_concurrent_agents` for issues in that state. This is useful for throttling expensive or slow states (such as `In Review`) without restricting overall throughput.
+
+  ```yaml
+  agent:
+    max_concurrent_agents_by_state:
+      In Review: 2
+  ```
+</ParamField>
+
+<ParamField body="agent.max_turns" type="number" default="20">
+  Maximum number of Codex turns allowed per run attempt. Once a run exhausts its turns, Symphony retries from the beginning (up to `max_retry_attempts`). This value also sets the default for `hard_stops.max_iterations` unless you override that field explicitly.
+</ParamField>
+
+<ParamField body="agent.max_retry_attempts" type="number" default="5">
+  How many times Symphony retries a failed run before marking the issue as stalled and escalating for operator review.
+</ParamField>
+
+<ParamField body="agent.max_retry_backoff_ms" type="number" default="300000">
+  The exponential back-off ceiling for retry delays, in milliseconds. Symphony increases the wait between retries exponentially up to this cap. Default is 5 minutes (300,000 ms).
+</ParamField>
+
+---
+
+## Codex agent
+
+<ParamField body="codex.command" type="string" default="codex app-server">
+  The shell command used to launch the Codex app-server process for each agent run. You can pass additional Codex flags here.
+
+  ```yaml
+  codex:
+    command: codex --config shell_environment_policy.inherit=all app-server
+  ```
+</ParamField>
+
+<Tip>
+  Add `--config shell_environment_policy.inherit=all` to `codex.command` if the agent needs environment variables from your shell—for example `GH_TOKEN`, `GITHUB_TOKEN`, or a provider-specific API key. Without this flag, Codex starts with a clean environment and cannot access those variables.
+</Tip>
+
+<ParamField body="codex.approval_policy" type="string">
+  The Codex approval policy, passed through to the app-server. Common values: `never`, `on-request`, `on-failure`. When not set, the agent inherits the Codex default.
+
+  ```yaml
+  codex:
+    approval_policy: never
+  ```
+</ParamField>
+
+<ParamField body="codex.ephemeral_home" type="boolean" default="false">
+  When `true`, launches Codex with a temporary `CODEX_HOME` containing only the operator auth file. Use this for headless workers that must not inherit global hooks, plugins, or `AGENTS.md` from a development environment.
+</ParamField>
+
+<ParamField body="codex.disable_skills" type="boolean" default="false">
+  When used with `ephemeral_home: true`, writes a generated `config.toml` that disables discovered Codex skills for the worker process. This removes the skills inventory from the agent's startup context without modifying the operator's real Codex configuration.
+</ParamField>
+
+<ParamField body="codex.turn_timeout_ms" type="number" default="3600000">
+  Maximum wall-clock time in milliseconds for a complete agent turn. If a turn runs longer than this, Symphony kills the Codex process and marks the turn as timed out. Default is 1 hour (3,600,000 ms).
+</ParamField>
+
+<ParamField body="codex.stall_timeout_ms" type="number" default="300000">
+  Maximum time in milliseconds that a running agent may be silent (no output events) before Symphony declares it stalled and stops it. Default is 5 minutes (300,000 ms). Increase this for workflows that use slower models or long-running review lanes.
+
+  ```yaml
+  codex:
+    stall_timeout_ms: 900000  # 15 minutes for slow-model workflows
+  ```
+</ParamField>
+
+<ParamField body="codex.thread_sandbox" type="string | null" default="null">
+  Thread-level sandbox mode passed through to Codex. Example value: `workspace-write`. Leave unset unless you need explicit sandbox boundaries.
+</ParamField>
+
+---
+
+## Example configuration
+
+<CodeGroup>
+```yaml Conservative (cost-controlled)
+agent:
+  max_concurrent_agents: 3
+  max_concurrent_agents_by_state:
+    In Review: 1
+  max_turns: 15
+  max_retry_attempts: 3
+  max_retry_backoff_ms: 600000
+
+codex:
+  command: codex app-server
+  approval_policy: never
+  stall_timeout_ms: 300000
+```
+
+```yaml High-throughput
+agent:
+  max_concurrent_agents: 10
+  max_concurrent_agents_by_state:
+    In Review: 4
+  max_turns: 30
+  max_retry_attempts: 5
+  max_retry_backoff_ms: 300000
+
+codex:
+  command: codex --config shell_environment_policy.inherit=all app-server
+  approval_policy: never
+  stall_timeout_ms: 600000
+```
+
+```yaml Headless CI worker
+agent:
+  max_concurrent_agents: 5
+  max_turns: 20
+  max_retry_attempts: 3
+
+codex:
+  command: codex app-server
+  approval_policy: never
+  ephemeral_home: true
+  disable_skills: true
+  stall_timeout_ms: 300000
+```
+</CodeGroup>
+
+<Note>
+  Per-state concurrency limits count toward the global `max_concurrent_agents` ceiling—they only further restrict, never expand, the global cap.
+</Note>

@@ -1,0 +1,126 @@
+---
+title: "Symphony Operator Dashboard: Monitor and Control Agents"
+sidebarTitle: "Dashboard"
+description: "Monitor running agents, view issue status, stream live events, and take operator actions from Symphony's built-in web dashboard and REST API."
+---
+
+When you start Symphony with `--port` or configure `server.port` in your `WORKFLOW.md`, it binds a local HTTP server that gives you real-time visibility into every running agent. The dashboard opens with a server-rendered snapshot of the current pipeline state and keeps updating live in your browser over server-sent events — no page refresh needed. This page covers how to enable the dashboard, what you can see and do there, and how to use the REST API and `symphonyctl` for quick operator actions without opening a browser.
+
+## Enabling the dashboard
+
+Add `server.port` to your `WORKFLOW.md` frontmatter:
+
+```yaml
+server:
+  port: 4321
+```
+
+Or pass `--port` on the CLI, which overrides the workflow config:
+
+```bash
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+Then open your browser:
+
+```
+http://localhost:4321
+```
+
+<Note>
+  The dashboard uses server-sent events for live updates. Keep the browser tab open to see real-time agent progress. If the tab goes to sleep or the connection drops, reload the page to get a fresh snapshot and re-subscribe to the event stream.
+</Note>
+
+## What the dashboard shows
+
+<CardGroup cols={2}>
+  <Card title="Running agents" icon="play">
+    Each active issue is shown with its identifier, current pipeline stage, Linear tracker state, turn count, and cumulative token totals (input, output, cache read, cache write).
+  </Card>
+  <Card title="Retry queue" icon="rotate">
+    Issues waiting for a retry attempt are listed with the attempt number, scheduled retry time, and the last error that caused the failure.
+  </Card>
+  <Card title="Pause and resume controls" icon="pause">
+    Operator buttons let you pause the entire pipeline (stops new dispatches) or resume it, with the reason recorded in the intent journal.
+  </Card>
+  <Card title="Issue detail view" icon="magnifying-glass">
+    Click any issue identifier to see its full detail: session logs, recent events, loop trace journal, workspace path, and restart count.
+  </Card>
+</CardGroup>
+
+## Securing the dashboard
+
+By default the dashboard is open on loopback (`127.0.0.1`). Read-only routes stay open with no authentication. **Mutating routes** — pause, resume, stop, intents, dispatch fence — require an operator bearer token.
+
+Set the token before starting Symphony:
+
+```bash
+export SYMPHONY_OPERATOR_TOKEN=your-secret-token
+```
+
+Symphony reads `SYMPHONY_OPERATOR_TOKEN` automatically. With the token configured, mutating routes return `403 operator_auth_unconfigured` if no token is supplied, and `401 unauthorized` if the wrong token is presented. `symphonyctl` reads the same environment variable automatically, so you do not need to pass it on every command.
+
+<Warning>
+  If you bind the dashboard to a non-loopback address (for example, to expose it on a shared development server), always set `SYMPHONY_OPERATOR_TOKEN`. Without it, anyone who can reach the port can pause or stop the pipeline.
+</Warning>
+
+## Quick API check
+
+You can inspect the pipeline state without a browser using `curl`. The state endpoint requires no authentication:
+
+```bash
+curl http://localhost:4321/api/v1/state
+```
+
+The response is a JSON snapshot of all running, retrying, completed, and failed issues along with aggregate counts.
+
+For mutating requests, pass the bearer token:
+
+```bash
+curl -X POST http://localhost:4321/api/v1/pipeline/pause \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{"reason": "Reviewing output before next batch"}'
+```
+
+## Key REST API routes
+
+| Method | Path | Auth required | Description |
+|---|---|---|---|
+| `GET` | `/` | No | HTML dashboard |
+| `GET` | `/api/v1/state` | No | Full runtime snapshot |
+| `GET` | `/api/v1/state/delta` | No | Cursor-forward journal delta |
+| `GET` | `/api/v1/events` | No | Server-sent event stream |
+| `GET` | `/api/v1/pipeline/status` | No | Pipeline pause/stop status |
+| `GET` | `/api/v1/operator/whoami` | Yes | Confirm operator token identity |
+| `POST` | `/api/v1/intents` | Yes | Submit an operator intent |
+| `POST` | `/api/v1/pipeline/pause` | Yes | Pause dispatch |
+| `POST` | `/api/v1/pipeline/resume` | Yes | Resume dispatch |
+| `POST` | `/api/v1/pipeline/stop` | Yes | Emergency hard stop |
+| `POST` | `/api/v1/dispatch-fence` | Yes | Restrict dispatch to an allowlist |
+| `DELETE` | `/api/v1/dispatch-fence` | Yes | Remove dispatch fence |
+| `POST` | `/api/v1/linear/webhook` | No | Linear webhook integration endpoint |
+
+## Using symphonyctl
+
+`symphonyctl` is a thin command-line client over the dashboard API. It is useful when you want a quick text summary of pipeline status or need to send an operator intent from a script.
+
+```bash
+# Check pipeline status
+symphonyctl state
+
+# Pause the pipeline
+symphonyctl pause --reason "Reviewing output"
+
+# Resume the pipeline
+symphonyctl resume
+
+# Send a retry intent for a specific issue
+symphonyctl intent retry --issue PROJ-123 --reason "Transient failure resolved"
+```
+
+`symphonyctl` reads `SYMPHONY_OPERATOR_TOKEN` and `SYMPHONYCTL_BASE_URL` from the environment. You can override both on the command line with `--operator-token` and `--base-url`.
+
+<Tip>
+  Use `symphonyctl state` from the command line for a quick text summary of pipeline status without opening a browser. The output shows running, retrying, completed, and failed counts, plus per-issue stage and tracker state for anything currently active.
+</Tip>

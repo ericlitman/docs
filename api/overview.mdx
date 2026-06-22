@@ -1,0 +1,100 @@
+---
+title: "Symphony Operator API Overview and Authentication"
+sidebarTitle: "Overview"
+description: "The Symphony dashboard exposes a REST API for operator control. Learn the base URL, authentication model, response format, and available endpoints."
+---
+
+When you start Symphony with a dashboard port configured, it exposes a lightweight REST API on the loopback interface for operator control and observability. Read-only endpoints like `GET /api/v1/state` are always open — no credentials required — while mutating routes (intents, pipeline control, dispatch fences) require a bearer token. This separation lets monitoring systems poll freely while protecting control-plane actions behind an explicit secret.
+
+## Base URL
+
+```
+http://127.0.0.1:<port>
+```
+
+The port is set via `server.port` in your Symphony configuration file or the `--port` CLI flag. The default port used in examples throughout this documentation is `4321`.
+
+## Authentication
+
+Symphony uses a static bearer token scheme for mutating routes. Read-only endpoints (any `GET`) are always accessible without credentials. Endpoints that change runtime state require the `Authorization: Bearer` header.
+
+**Configuring the token**
+
+Set the `SYMPHONY_OPERATOR_TOKEN` environment variable before starting Symphony:
+
+```bash
+export SYMPHONY_OPERATOR_TOKEN="your-secret-token"
+symphony start
+```
+
+Alternatively, pass `operatorAuth.token` in your programmatic server options. Once set, every mutating API call must include:
+
+```
+Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN
+```
+
+**Verifying authentication**
+
+Use `GET /api/v1/operator/whoami` to confirm your token is valid before running any mutating commands:
+
+```bash
+curl -fsS \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  http://localhost:4321/api/v1/operator/whoami
+```
+
+A successful response returns the resolved operator actor:
+
+```json
+{
+  "actor": {
+    "kind": "operator",
+    "host": "your-hostname",
+    "session": "dashboard"
+  }
+}
+```
+
+<Note>All requests and responses use `Content-Type: application/json`. Mutating routes enforce this with a `415 Unsupported Media Type` response if the header is missing or wrong.</Note>
+
+## Response Format
+
+All responses are JSON. Successful responses return the relevant payload directly. Error responses always include an `error` object:
+
+```json
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "Dashboard mutating routes require a valid operator bearer token."
+  }
+}
+```
+
+### Common error codes
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Invalid or missing bearer token on a mutating route |
+| `403` | `operator_auth_unconfigured` | Mutating route called but `SYMPHONY_OPERATOR_TOKEN` is not set on the server |
+| `404` | `not_found` | Unknown route or resource not tracked in current runtime state |
+| `413` | `payload_too_large` | Request body exceeds 64 KiB |
+
+<Warning>If you see `403 operator_auth_unconfigured`, the Symphony server was started without `SYMPHONY_OPERATOR_TOKEN` set. You must restart Symphony with the token configured — it cannot be set at runtime.</Warning>
+
+## Available Endpoints
+
+| Method | Path | Auth Required | Description |
+|--------|------|:---:|-------------|
+| `GET` | `/api/v1/state` | No | Complete pipeline state snapshot |
+| `GET` | `/api/v1/state/delta` | No | Incremental journal entries since a sequence cursor |
+| `GET` | `/api/v1/events` | No | Server-sent events stream for live dashboard updates |
+| `POST` | `/api/v1/intents` | Yes | Send an operator control verb to a specific issue |
+| `POST` | `/api/v1/pipeline/pause` | Yes | Pause the dispatch loop (running agents finish their turn) |
+| `POST` | `/api/v1/pipeline/resume` | Yes | Resume dispatch after a pause |
+| `POST` | `/api/v1/pipeline/stop` | Yes | Emergency hard stop — terminates all running agents |
+| `GET` | `/api/v1/pipeline/status` | No | Current pipeline pause and emergency-stop status |
+| `POST` | `/api/v1/dispatch-fence` | Yes | Restrict dispatch to a specific list of issues |
+| `DELETE` | `/api/v1/dispatch-fence` | Yes | Remove the dispatch fence and restore normal dispatch |
+| `GET` | `/api/v1/operator/whoami` | Yes | Verify operator bearer token and return actor identity |
+
+<Tip>Use `symphonyctl preflight` as a quick one-liner to verify your token and dashboard connectivity before running any control commands.</Tip>

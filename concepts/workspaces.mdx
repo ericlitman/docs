@@ -1,0 +1,146 @@
+---
+title: "Per-Issue Workspaces: Isolated and Reproducible Execution"
+sidebarTitle: "Workspaces"
+description: "Symphony creates a dedicated workspace directory for each Linear issue. Agents run inside this boundary, keeping concurrent work isolated and reproducible."
+---
+
+Every Linear issue Symphony dispatches gets its own dedicated directory on the local filesystem. The coding agent runs entirely within that directory — it cannot write outside its boundary, and concurrent agents working on different issues never share state. This isolation makes it safe to run many agents in parallel, keeps each run's artifacts and history in one place, and lets agents resume mid-task after a restart without losing their working context.
+
+---
+
+## Deterministic Paths
+
+Workspace paths are derived deterministically from the issue identifier and your configured workspace root. Symphony sanitizes the identifier — replacing any character outside `[A-Za-z0-9._-]` with an underscore — and appends it to the root:
+
+```
+<workspace.root>/<sanitized-identifier>/
+
+# Examples:
+~/code/symphony-workspaces/PROJ-123/
+~/code/symphony-workspaces/ENG-47/
+~/code/symphony-workspaces/MY_TEAM-8/
+```
+
+Because the path formula is deterministic, Symphony always finds the same workspace for a given issue, even after a crash or restart.
+
+---
+
+## Configuring the Workspace Root
+
+Set the `workspace.root` field in your `WORKFLOW.md` front matter. The path supports `~` home expansion and `$ENV_VAR` references.
+
+```yaml
+workspace:
+  root: ~/code/symphony-workspaces
+```
+
+If you omit `workspace.root`, Symphony defaults to a subdirectory under your system's temporary directory (`<os.tmpdir()>/symphony_workspaces`). For production use, set an explicit root in a location with adequate disk space and persistence across reboots.
+
+<Tip>
+  Set `workspace.root` to a location with sufficient disk space when running many concurrent agents. Each workspace typically holds a full repository clone plus the agent's working artifacts.
+</Tip>
+
+---
+
+## Persistence and Reuse
+
+Workspaces are **preserved across restarts**. When Symphony restarts, it does not recreate or reset existing workspace directories. The agent picks up where it left off — the repository checkout, partial changes, and any intermediate files are all still there.
+
+Successful agent runs also do not delete the workspace. After a run completes, the workspace remains on disk until the issue reaches a terminal state.
+
+<CardGroup cols={2}>
+  <Card title="Workspace created" icon="folder-plus">
+    First time Symphony dispatches an issue, it creates the workspace directory and runs the `after_create` hook (if configured).
+  </Card>
+  <Card title="Workspace reused" icon="folder">
+    On subsequent dispatches for the same issue, Symphony reuses the existing directory and runs `before_run` instead of `after_create`.
+  </Card>
+</CardGroup>
+
+---
+
+## Lifecycle Hooks
+
+Hooks are optional shell scripts that run at key points in the workspace lifecycle. They let you automate setup, synchronization, and teardown without modifying Symphony itself. All hooks execute with the workspace directory as their working directory.
+
+<Accordion title="after_create — run once when the workspace is first created">
+  Use `after_create` to bootstrap the workspace: clone a repository, install dependencies, write configuration files, or perform any one-time setup the agent needs before its first run.
+
+  **Failure behavior:** A non-zero exit code or hook timeout aborts workspace creation. The current dispatch attempt fails and is queued for retry.
+
+  ```yaml
+  hooks:
+    after_create: |
+      git clone https://github.com/your-org/your-repo.git .
+      npm install
+  ```
+</Accordion>
+
+<Accordion title="before_run — run before each agent attempt">
+  Use `before_run` to synchronize the workspace before each agent session: pull the latest changes, reset to a known state, or inject per-run configuration.
+
+  **Failure behavior:** A non-zero exit code or hook timeout aborts the current attempt. The issue is queued for retry.
+
+  ```yaml
+  hooks:
+    before_run: |
+      git fetch origin
+      git reset --hard origin/main
+  ```
+</Accordion>
+
+<Accordion title="after_run — run after each agent attempt">
+  Use `after_run` to archive logs, post summaries, or clean up temporary files after each attempt — regardless of whether the attempt succeeded or failed.
+
+  **Failure behavior:** Failure is logged and ignored. Cleanup and retry scheduling continue normally.
+</Accordion>
+
+<Accordion title="before_remove — run before workspace deletion">
+  Use `before_remove` to archive the workspace, post a final comment, or copy artifacts to a persistent location before Symphony deletes the directory.
+
+  **Failure behavior:** Failure is logged and ignored. Workspace deletion still proceeds.
+</Accordion>
+
+Configure a shared timeout for all hooks with `hooks.timeout_ms` (default **60 seconds**):
+
+```yaml
+hooks:
+  timeout_ms: 60000
+```
+
+See the [Hooks guide](/guides/hooks) for advanced patterns, environment variable passing, and multi-step bootstrapping.
+
+---
+
+## Workspace Cleanup
+
+When an issue reaches a **terminal state** (Done, Cancelled, Closed, Duplicate, or any state you list in `tracker.terminal_states`), Symphony automatically removes the workspace:
+
+<Steps>
+  <Step title="Agent stopped">
+    If an agent is currently running for the issue, Symphony cancels it cleanly.
+  </Step>
+  <Step title="before_remove hook">
+    If `hooks.before_remove` is configured, Symphony runs it with the workspace as the working directory.
+  </Step>
+  <Step title="Directory deleted">
+    Symphony removes the workspace directory from the filesystem.
+  </Step>
+</Steps>
+
+Symphony also performs a **startup sweep**: on launch it queries Linear for all terminal-state issues and removes their workspace directories, preventing stale workspaces from accumulating after restarts.
+
+<Warning>
+  Do not manually delete workspace directories for active issues. Symphony tracks workspace state and may need existing files for recovery. If you need to reset an agent's working context, use the `before_run` hook or stop the issue via `symphonyctl` before touching the directory.
+</Warning>
+
+---
+
+## Isolation Guarantees
+
+Symphony enforces two safety invariants before launching any agent:
+
+1. **Path containment:** The workspace path must be a subdirectory of `workspace.root`. Symphony rejects any path that escapes this boundary.
+2. **Agent cwd:** The coding agent subprocess always starts with `cwd` set to the per-issue workspace path. It cannot be launched from any other directory.
+
+These invariants ensure that concurrent agent runs stay within their own directories and that a misconfigured workspace path cannot accidentally target a sensitive location on the filesystem.

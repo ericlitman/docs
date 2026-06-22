@@ -1,0 +1,149 @@
+---
+title: "How Symphony Works: Polling, Dispatch, and Execution"
+sidebarTitle: "How It Works"
+description: "Understand the Symphony orchestration loop: how it polls Linear, creates workspaces, runs coding agents, and surfaces results to operators."
+---
+
+Symphony is a long-running automation service that continuously reads work from your Linear project, creates an isolated workspace for each eligible issue, and runs a coding agent inside that boundary. Once started, it operates autonomously: polling for new work, dispatching agent runs, handling retries on failure, and exposing structured observability to operators — so your team can stay focused on the work itself rather than supervising every agent turn.
+
+## The Main Loop
+
+At startup, Symphony validates your `WORKFLOW.md` configuration, performs a cleanup sweep for any workspaces belonging to already-terminal issues, and then begins polling immediately. After each tick it waits for the configured poll interval before ticking again.
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    Poll Tick                        │
+│                                                     │
+│  1. Reconcile running issues (stall check + state)  │
+│  2. Validate dispatch config (WORKFLOW.md)          │
+│  3. Fetch eligible issues from Linear               │
+│  4. Sort by priority → age → identifier            │
+│  5. Dispatch up to available concurrency slots      │
+│  6. Notify observers (dashboard / structured logs)  │
+└─────────────────────────────────────────────────────┘
+```
+
+Each dispatch creates or reuses a per-issue workspace, renders the WORKFLOW.md prompt for that issue, starts the coding agent subprocess, streams events back to the orchestrator, and eventually handles completion, continuation, or retry.
+
+<Note>
+  Symphony is a scheduler and runner. Writing to tickets, PRs, and comments is done by the coding agent using tools available in the workflow environment — not by Symphony itself.
+</Note>
+
+---
+
+## 1. Polling and Issue Selection
+
+Symphony polls Linear on a fixed cadence controlled by `polling.interval_ms` (default **30 seconds**). On every tick it fetches all issues whose tracker state matches your configured `active_states`. The default eligible states are:
+
+- **Todo**
+- **In Progress**
+- **In Review**
+- **Resume**
+
+Issues are sorted in dispatch priority order:
+
+1. `priority` ascending (1–4; null sorts last)
+2. `created_at` oldest first
+3. `identifier` lexicographic tie-breaker
+
+An issue is only dispatched if it passes all eligibility checks:
+
+- It has a valid `id`, `identifier`, `title`, and `state`.
+- Its state is in `active_states` and not in `terminal_states`.
+- It is not already running or claimed by the orchestrator.
+- Global concurrency slots are available (`agent.max_concurrent_agents`, default **10**).
+- Per-state concurrency slots are available (if `agent.max_concurrent_agents_by_state` is configured).
+- If the issue is in **Todo** state, none of its blockers are in a non-terminal state.
+
+<Tip>
+  Use `agent.max_concurrent_agents_by_state` to cap the number of simultaneous agents working on issues in a specific state — for example, limiting In Review to two concurrent runs while allowing up to ten for In Progress.
+</Tip>
+
+---
+
+## 2. Workspace Creation
+
+Before launching any agent, Symphony prepares a dedicated workspace directory for the issue. Workspace paths are **deterministic**: Symphony derives the directory name from the issue identifier by replacing any character outside `[A-Za-z0-9._-]` with an underscore, then places it under your configured `workspace.root`.
+
+```
+<workspace.root>/<sanitized-issue-identifier>/
+# Example: ~/code/symphony-workspaces/PROJ-123/
+```
+
+Workspaces are **preserved across restarts**. If Symphony is restarted mid-run, the workspace files are still there and the agent can resume where it left off. Successful runs do not auto-delete the workspace.
+
+The workspace lifecycle is controlled by four optional hooks that you define in WORKFLOW.md:
+
+<Steps>
+  <Step title="after_create">
+    Runs once when the workspace directory is first created. Use it to clone a repository, install dependencies, or bootstrap any tooling the agent needs. Failure here aborts workspace creation.
+  </Step>
+  <Step title="before_run">
+    Runs before each agent attempt, after the workspace is ready. Use it to sync the latest code or reset state between retries. Failure aborts the current attempt.
+  </Step>
+  <Step title="after_run">
+    Runs after each agent attempt — whether it succeeded, failed, timed out, or was cancelled. Use it to archive logs or clean temporary files. Failure is logged and ignored.
+  </Step>
+  <Step title="before_remove">
+    Runs before Symphony deletes a workspace. Use it to archive artifacts or post a final comment. Failure is logged and ignored; cleanup still proceeds.
+  </Step>
+</Steps>
+
+---
+
+## 3. Agent Execution
+
+Once the workspace is ready, Symphony launches the coding agent subprocess using the command defined in `codex.command` (default `codex app-server`). The agent receives the rendered WORKFLOW.md prompt body — with issue fields like `{{ issue.identifier }}`, `{{ issue.title }}`, and `{{ issue.description }}` interpolated — as the first turn instruction.
+
+The agent communicates over a JSON-RPC-like protocol on stdio. Symphony streams events back to the orchestrator, updating:
+
+- Session and turn identifiers
+- Token usage and rate-limit telemetry
+- The last event timestamp (used for stall detection)
+
+An agent run can span **multiple turns** within one worker session. After each turn completes, Symphony re-checks the issue's tracker state. If the issue is still active and the `agent.max_turns` limit has not been reached (default **20**), the agent continues on the same thread with continuation guidance rather than re-sending the full task prompt.
+
+<Note>
+  The coding agent is responsible for producing proof of work: opening pull requests, updating CI, posting comments, and transitioning the Linear issue state. Symphony provides the execution environment and prompt; the agent's tooling does the rest.
+</Note>
+
+---
+
+## 4. Completion and Handoff
+
+When the coding agent finishes its work, it typically transitions the Linear issue to a handoff state — for example **Human Review** — rather than directly to **Done**. Symphony does not require agents to reach a terminal state; the workflow policy in WORKFLOW.md defines what constitutes a complete run.
+
+After the worker exits normally, Symphony schedules a short continuation check (approximately 1 second). If the issue is still active when that check fires, Symphony may dispatch another worker session to continue from where the previous one left off.
+
+When an issue eventually reaches a **terminal state** (Done, Cancelled, Closed, Duplicate, etc.), Symphony:
+
+1. Stops any running agent for that issue.
+2. Runs the `before_remove` hook (if configured).
+3. Deletes the workspace directory.
+
+---
+
+## 5. Retry and Recovery
+
+Failures are handled with an exponential back-off retry queue. The back-off formula is:
+
+```
+delay = min(10_000 × 2^(attempt - 1), agent.max_retry_backoff_ms)
+```
+
+The default maximum back-off cap is **5 minutes** (`agent.max_retry_backoff_ms: 300000`). Retries are tracked per issue; when a retry timer fires, Symphony re-fetches the issue from Linear to confirm it is still eligible before re-dispatching.
+
+<CardGroup cols={2}>
+  <Card title="Normal exit → continuation retry" icon="rotate-right">
+    A clean worker exit schedules a 1-second continuation check. If the issue is still active, a new worker session starts on the same workspace.
+  </Card>
+  <Card title="Abnormal exit → back-off retry" icon="clock">
+    A crashed or timed-out worker is placed in the retry queue with exponential back-off. The attempt counter increments with each failure.
+  </Card>
+</CardGroup>
+
+**Recovery after restart:** Symphony tracks state to prevent duplicate work on restart. On restart, the orchestrator performs a startup cleanup sweep and then resumes polling — previously in-flight issues that are still active will be re-dispatched on the first eligible tick. No external database is required.
+
+<Warning>
+  If `WORKFLOW.md` contains errors, Symphony will block new dispatches for that tick and emit an operator-visible error. Reconciliation of already-running issues continues regardless.
+</Warning>

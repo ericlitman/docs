@@ -1,0 +1,100 @@
+---
+title: "symphony CLI Reference: Start the Orchestration Service"
+sidebarTitle: "symphony"
+description: "Reference for the symphony command: flags, startup requirements, and examples for launching Symphony against your repository's WORKFLOW.md file."
+---
+
+The `symphony` command is the main entry point for the Symphony orchestration service. When you run it, Symphony reads your `WORKFLOW.md` configuration, connects to your issue tracker, and begins autonomously dispatching coding agents against eligible issues in isolated per-issue workspaces. The service exposes a local HTTP dashboard for real-time observability and operator control.
+
+## Synopsis
+
+```
+symphony [path-to-WORKFLOW.md] [options]
+```
+
+When you omit the path argument, Symphony resolves `WORKFLOW.md` relative to the current working directory. You can pass at most one positional argument; passing more than one is a usage error.
+
+## Flags
+
+<ParamField path="--acknowledge-high-trust-preview" type="flag" required>
+  Confirms that you are running Symphony in a trusted environment. Symphony refuses to start without this flag and prints an error to stderr. This is a deliberate gate: Symphony agents operate with broad filesystem and network access inside their workspaces, and the flag makes that trust level explicit.
+</ParamField>
+
+<ParamField path="--port <number>" type="number">
+  Override the HTTP dashboard port. Takes precedence over the `server.port` field in `WORKFLOW.md`. Must be a positive integer. Omitting this flag uses the port declared in your workflow file.
+</ParamField>
+
+<ParamField path="--logs-root <path>" type="string">
+  Override the root directory where Symphony writes structured log files. The value is resolved relative to the current working directory. Omitting this flag uses the default logs location from your workflow configuration.
+</ParamField>
+
+<ParamField path="--help, -h" type="flag">
+  Print the usage text to stdout and exit with code `0`. No service is started.
+</ParamField>
+
+<ParamField path="--version, -V" type="flag">
+  Print the installed `symphony-ts` version to stdout and exit with code `0`. No service is started.
+</ParamField>
+
+## Examples
+
+<CodeGroup>
+
+```bash Basic startup
+symphony --acknowledge-high-trust-preview
+```
+
+```bash With custom workflow file
+symphony ./WORKFLOW.md --acknowledge-high-trust-preview
+```
+
+```bash With dashboard on port 4321
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+```bash With logs directory override
+symphony --acknowledge-high-trust-preview --port 4321 --logs-root /var/log/symphony
+```
+
+```bash Run without global install (npx)
+npx symphony-ts --acknowledge-high-trust-preview --port 4321
+```
+
+</CodeGroup>
+
+## Default Behavior
+
+When you run `symphony` without a positional path argument, it looks for `WORKFLOW.md` in the current working directory:
+
+```bash
+cd /path/to/your-repo
+symphony --acknowledge-high-trust-preview
+# Equivalent to: symphony ./WORKFLOW.md --acknowledge-high-trust-preview
+```
+
+The `--port` flag overrides `server.port` from `WORKFLOW.md` at runtime without modifying the file. This is useful for running multiple Symphony instances on different ports or for CI environments where the port is determined externally.
+
+## Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Clean shutdown — the service ran and exited normally. |
+| `1` | Startup failure — bad configuration, missing `WORKFLOW.md`, unknown CLI argument, or the service host exited with a non-zero code. |
+| `70` | Uncaught exception — an unexpected runtime crash occurred; the error is written as a structured JSON line to stderr. |
+
+<Warning>
+  The `--acknowledge-high-trust-preview` flag is required and cannot be omitted. Symphony will print an error to stderr and exit with code `1` without it:
+
+  ```
+  Refusing to start without --acknowledge-high-trust-preview. Symphony is a
+  high-trust preview intended for trusted environments.
+  ```
+</Warning>
+
+<Note>
+  Set the `SYMPHONY_OPERATOR_TOKEN` environment variable before starting Symphony if you want to protect dashboard mutating routes with bearer authentication. Read-only dashboard routes are always accessible without a token; only state-changing routes (pause, resume, stop, intents) check for the bearer header.
+</Note>
+
+<Tip>
+  For Slack notifications, export either `SYMPHONY_SLACK_WEBHOOK_URL` (webhook transport) or both `SLACK_BOT_TOKEN` and configure `server.slackNotifyChannel` in your `WORKFLOW.md` (bot-token transport). The webhook URL takes precedence when both are set.
+</Tip>

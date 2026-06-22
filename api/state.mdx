@@ -1,0 +1,256 @@
+---
+title: "GET /api/v1/state — Pipeline State Snapshot"
+sidebarTitle: "GET /api/v1/state"
+description: "Fetch a complete snapshot of the Symphony runtime: running agents, retry queues, completed counts, anchors, and pipeline pause status."
+---
+
+The state endpoint gives you a complete, point-in-time picture of the Symphony runtime without requiring authentication. Every field your monitoring system, dashboard, or alerting pipeline needs — running agent counts, token burn, retry queue depth, dispatch fence status, and emergency stop state — is available in a single JSON document. For event-driven integrations, the delta and SSE endpoints let you subscribe to incremental changes rather than polling the full snapshot.
+
+## GET /api/v1/state
+
+Fetch the complete runtime snapshot. No authentication required.
+
+```bash
+curl http://localhost:4321/api/v1/state
+```
+
+### Response fields
+
+<ResponseField name="generated_at" type="string">
+  ISO timestamp at which the snapshot was built. Use this to detect stale snapshots when polling.
+</ResponseField>
+
+<ResponseField name="counts" type="object">
+  Top-level summary counts for the pipeline.
+
+  <Expandable title="counts fields">
+    <ResponseField name="counts.running" type="number">
+      Number of agent runs currently executing.
+    </ResponseField>
+    <ResponseField name="counts.retrying" type="number">
+      Number of runs waiting in the retry queue.
+    </ResponseField>
+    <ResponseField name="counts.completed" type="number">
+      Cumulative count of successfully completed runs since Symphony started.
+    </ResponseField>
+    <ResponseField name="counts.failed" type="number">
+      Cumulative count of permanently failed runs since Symphony started.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="running" type="array">
+  List of currently active agent runs. Each entry describes one issue being worked on right now.
+
+  <Expandable title="running entry fields">
+    <ResponseField name="issue_id" type="string">
+      Internal UUID of the issue.
+    </ResponseField>
+    <ResponseField name="issue_identifier" type="string">
+      Human-readable issue key, e.g. `"PROJ-123"`.
+    </ResponseField>
+    <ResponseField name="issue_title" type="string">
+      Title of the issue as it appears in Linear.
+    </ResponseField>
+    <ResponseField name="pipeline_stage" type="string | null">
+      Current pipeline stage, e.g. `"implementation"`, `"review"`, `"merge"`. `null` if the stage has not been determined yet.
+    </ResponseField>
+    <ResponseField name="state" type="string">
+      Linear tracker state of the issue, e.g. `"In Progress"`.
+    </ResponseField>
+    <ResponseField name="session_id" type="string | null">
+      Active Codex session identifier, if one is running.
+    </ResponseField>
+    <ResponseField name="turn_count" type="number">
+      Number of agent turns completed in the current stage.
+    </ResponseField>
+    <ResponseField name="started_at" type="string">
+      ISO timestamp when the current stage began.
+    </ResponseField>
+    <ResponseField name="last_event_at" type="string | null">
+      Formatted timestamp of the most recent Codex event. `null` if no events have arrived yet.
+    </ResponseField>
+    <ResponseField name="last_message" type="string | null">
+      Most recent message text from the agent.
+    </ResponseField>
+    <ResponseField name="tokens" type="object">
+      Token usage for the current stage.
+
+      <Expandable title="token fields">
+        <ResponseField name="tokens.input_tokens" type="number">Total input tokens consumed in this stage.</ResponseField>
+        <ResponseField name="tokens.output_tokens" type="number">Total output tokens produced in this stage.</ResponseField>
+        <ResponseField name="tokens.total_tokens" type="number">Sum of input and output tokens for this stage.</ResponseField>
+        <ResponseField name="tokens.cache_read_tokens" type="number">Tokens served from the prompt cache (reduces billable spend).</ResponseField>
+        <ResponseField name="tokens.cache_write_tokens" type="number">Tokens written to the prompt cache.</ResponseField>
+        <ResponseField name="tokens.reasoning_tokens" type="number">Tokens consumed by extended thinking / reasoning steps.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="total_pipeline_tokens" type="number">
+      Cumulative token count across all completed stages plus the current stage.
+    </ResponseField>
+    <ResponseField name="health" type="string">
+      Agent health signal: `"green"`, `"yellow"`, or `"red"`. Red indicates a stall; yellow indicates slow progress or high token burn.
+    </ResponseField>
+    <ResponseField name="health_reason" type="string | null">
+      Human-readable explanation when health is not `"green"`, e.g. `"stalled: no activity for 520s (implementation stage, threshold 480s)"`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="retrying" type="array">
+  Runs queued for retry after a transient failure.
+
+  <Expandable title="retry entry fields">
+    <ResponseField name="issue_id" type="string">Internal UUID of the issue.</ResponseField>
+    <ResponseField name="issue_identifier" type="string | null">Human-readable issue key, if known.</ResponseField>
+    <ResponseField name="attempt" type="number">Retry attempt number (1-indexed).</ResponseField>
+    <ResponseField name="due_at" type="string">Formatted timestamp when this retry will be dispatched.</ResponseField>
+    <ResponseField name="error" type="string | null">Error message from the failed attempt, if available.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="anchors" type="array">
+  Active dispatch priority anchors. An anchor pins an issue to a specific position in the dispatch queue (e.g. always at the top) until it merges or a configured date passes.
+
+  <Expandable title="anchor fields">
+    <ResponseField name="issue_identifier" type="string">Human-readable key of the anchored issue.</ResponseField>
+    <ResponseField name="placement" type="object">Position — `{kind: "top"}`, `{kind: "above", issue_identifier: "..."}`, or `{kind: "below", issue_identifier: "..."}` .</ResponseField>
+    <ResponseField name="expiry" type="object">When the anchor expires — `{kind: "until_merged"}` or `{kind: "until_date", at: "<ISO timestamp>"}` .</ResponseField>
+    <ResponseField name="set_at" type="string">ISO timestamp when the anchor was applied.</ResponseField>
+    <ResponseField name="provenance.actor" type="object">The actor who set the anchor — `{kind, host, session}`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="explicit_resume_required" type="object">
+  Map of issue IDs to resume marks. Issues in this map will not be dispatched until an operator sends a `resume` intent. Each value contains `reason`, `since`, and `set_by_sequence`.
+</ResponseField>
+
+<ResponseField name="dispatch_fence" type="object | null">
+  Active dispatch fence, if any. When non-null, Symphony only dispatches issues in the fence's `issue_identifiers` list. See the [Dispatch Fence](/api/dispatch-fence) page.
+</ResponseField>
+
+<ResponseField name="emergency_stop" type="object | null">
+  Non-null when an emergency stop is active. Includes `since`, `reason`, and a list of `interrupted_issues` with their cleanup status.
+</ResponseField>
+
+<ResponseField name="as_of_sequence" type="number">
+  Journal cursor of the most recent committed entry. Pass this as `since_seq` to `GET /api/v1/state/delta` to receive only entries newer than this snapshot.
+</ResponseField>
+
+<ResponseField name="codex_totals" type="object">
+  Cumulative token totals across all runs since Symphony started — `input_tokens`, `output_tokens`, `total_tokens`, and `seconds_running`.
+</ResponseField>
+
+### Example response
+
+```json
+{
+  "generated_at": "2024-01-15T10:24:00.000Z",
+  "counts": {
+    "running": 2,
+    "retrying": 0,
+    "completed": 15,
+    "failed": 1
+  },
+  "running": [
+    {
+      "issue_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "issue_identifier": "PROJ-123",
+      "issue_title": "Add OAuth2 refresh token support",
+      "pipeline_stage": "implementation",
+      "state": "In Progress",
+      "turn_count": 7,
+      "started_at": "2024-01-15T10:23:45.000Z",
+      "last_event_at": "2024-01-15T10:23:58.000Z",
+      "health": "green",
+      "health_reason": null,
+      "tokens": {
+        "input_tokens": 45230,
+        "output_tokens": 3812,
+        "total_tokens": 49042,
+        "cache_read_tokens": 38100,
+        "cache_write_tokens": 4200,
+        "reasoning_tokens": 0
+      },
+      "total_pipeline_tokens": 49042
+    }
+  ],
+  "retrying": [],
+  "anchors": [],
+  "explicit_resume_required": {},
+  "dispatch_fence": null,
+  "emergency_stop": null,
+  "as_of_sequence": 1482,
+  "codex_totals": {
+    "input_tokens": 2341000,
+    "output_tokens": 187400,
+    "total_tokens": 2528400,
+    "seconds_running": 18420
+  }
+}
+```
+
+---
+
+## GET /api/v1/state/delta
+
+Fetch incremental journal entries since a known sequence number. This is more efficient than polling the full snapshot when you only need to detect what changed.
+
+No authentication required. The query parameter `since_seq` is **required**.
+
+```bash
+curl "http://localhost:4321/api/v1/state/delta?since_seq=1480"
+```
+
+**Query parameters**
+
+<ResponseField name="since_seq" type="number" required>
+  Return entries with `sequence > since_seq`. Obtain this value from `as_of_sequence` in a previous snapshot or delta response.
+</ResponseField>
+
+<ResponseField name="limit" type="number">
+  Maximum number of entries to return. Defaults to `100`, capped at `500`. If `truncated` is `true` in the response, make another request with the last returned `as_of_sequence` to page forward.
+</ResponseField>
+
+**Response shape**
+
+```json
+{
+  "since_seq": 1480,
+  "as_of_sequence": 1484,
+  "count": 4,
+  "truncated": false,
+  "entries": [
+    {
+      "sequence": 1481,
+      "timestamp": "2024-01-15T10:23:46.000Z",
+      "kind": "agent_turn",
+      "issueId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "issueIdentifier": "PROJ-123",
+      "operation": "turn_complete",
+      "stage": "implementation",
+      "attempt": 1,
+      "summary": "Turn 7 completed",
+      "metadata": {}
+    }
+  ]
+}
+```
+
+<Note>Feed `as_of_sequence` from each delta response back as `since_seq` in the next call to implement efficient cursor-forward polling with no missed entries and no duplicate work.</Note>
+
+---
+
+## GET /api/v1/events
+
+Subscribe to a server-sent events (SSE) stream for live dashboard updates. Symphony pushes a new event each time the runtime snapshot changes, so you can drive a real-time UI or webhook relay without polling.
+
+No authentication required.
+
+```bash
+curl -N http://localhost:4321/api/v1/events
+```
+
+The stream emits `event: snapshot` messages with a JSON snapshot payload. Keep the connection open; Symphony reconnects automatically when the dashboard live-updates controller restarts.
+
+<Tip>Use the `events` stream to power live dashboards. For scripted automation that needs to react to specific state transitions, the `state/delta` cursor approach is more predictable and easier to resume after restarts.</Tip>

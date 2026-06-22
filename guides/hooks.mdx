@@ -1,0 +1,153 @@
+---
+title: "Symphony Workspace Lifecycle Hooks: Customize Agent Setup"
+sidebarTitle: "Hooks"
+description: "Run custom shell commands at key points in Symphony's workspace lifecycle: after creation, before each agent run, after each run, and before removal."
+---
+
+Symphony creates an isolated directory for each Linear issue it processes. Hooks let you run custom shell commands at four key points in that directory's lifetime: right after it is created, just before each agent turn starts, after each agent turn finishes, and before the directory is removed. Hooks are defined as inline shell script strings in your `WORKFLOW.md` frontmatter. Each hook runs with its working directory set to the per-issue workspace, and each hook has distinct error semantics — some are fatal, others are best-effort.
+
+## The four hook events
+
+<Accordion title="hooks.after_create — run after workspace creation">
+
+`after_create` runs once, immediately after Symphony creates the per-issue workspace directory. This is the right place to clone your repository, install dependencies, or copy configuration files that every agent turn will need.
+
+```yaml
+hooks:
+  after_create: |
+    git clone https://github.com/your-org/your-repo.git .
+    npm install
+```
+
+**Error behavior:** If `after_create` exits with a non-zero code, Symphony treats workspace setup as failed and will not dispatch an agent turn. The issue enters the retry queue.
+
+</Accordion>
+
+<Accordion title="hooks.before_run — run before each agent turn">
+
+`before_run` runs before every agent turn, including retries. Use it to validate that the environment is ready — check that required tools are installed, environment variables are present, or that a required service is reachable.
+
+```yaml
+hooks:
+  before_run: |
+    echo "Starting turn for issue in $PWD"
+    command -v gh >/dev/null 2>&1 || { echo "gh CLI not found"; exit 1; }
+```
+
+**Error behavior:** `before_run` is **fatal on non-zero exit**. If the hook fails, the agent turn is aborted and the issue enters the retry queue. Make sure your `before_run` hook is reliable — a flaky precondition check that fails intermittently will cause unnecessary retries across all active issues.
+
+</Accordion>
+
+<Accordion title="hooks.after_run — run after each agent turn">
+
+`after_run` runs after each agent turn completes, whether the turn succeeded or failed. Use it to collect artifacts, post status updates to external systems, or archive logs.
+
+```yaml
+hooks:
+  after_run: |
+    # Copy test results to a shared artifacts directory
+    cp -r test-results/ /shared/artifacts/ 2>/dev/null || true
+```
+
+**Error behavior:** `after_run` is **best-effort**. Errors and non-zero exit codes are suppressed and do not affect the issue's retry or completion state.
+
+</Accordion>
+
+<Accordion title="hooks.before_remove — run before workspace removal">
+
+`before_remove` runs just before Symphony deletes the per-issue workspace directory. Use it to archive logs, clean up external resources, or notify downstream systems.
+
+```yaml
+hooks:
+  before_remove: |
+    tar -czf "/backups/$(basename $PWD).tar.gz" . 2>/dev/null || true
+```
+
+**Error behavior:** `before_remove` is **best-effort**. Errors are suppressed. The workspace will be removed regardless of whether this hook succeeds.
+
+</Accordion>
+
+## Configuration
+
+Configure hooks in the `hooks` section of your `WORKFLOW.md` frontmatter:
+
+```yaml
+hooks:
+  after_create: |
+    git clone https://github.com/your-org/your-repo.git .
+  before_run: |
+    echo "Starting agent run"
+  after_run: null
+  before_remove: null
+  timeout_ms: 120000
+```
+
+Set any hook to `null` or omit it entirely to skip that hook event. The `timeout_ms` field applies to all hooks — any single hook that runs longer than this limit is killed. The default is 60,000 ms (60 seconds).
+
+## Available environment variables
+
+Every hook runs as a shell script (`sh -lc`) with its **working directory set to the per-issue workspace**. This means `$PWD` always resolves to the workspace path inside any hook, and you can use it directly rather than hardcoding paths.
+
+| Variable | Available in | Value |
+|---|---|---|
+| `$PWD` | All hooks | Absolute path to the per-issue workspace directory (set automatically by the shell) |
+| `SYMPHONY_STAGE` | `before_run`, `after_run` only | The name of the pipeline stage being executed, when applicable |
+
+Use `$PWD` to make your hook commands portable across issues:
+
+```bash
+# Good — uses $PWD (which is the workspace path) instead of a hardcoded path
+git clone https://github.com/your-org/your-repo.git .
+
+# Good — reference the workspace directory by its name for artifact naming
+echo "Completed run for $(basename $PWD)" >> /var/log/symphony-runs.log
+```
+
+## Common use cases
+
+<CardGroup cols={2}>
+  <Card title="after_create: Clone and install" icon="code-branch">
+    Clone your application repository into the fresh workspace and install dependencies so the agent starts with a fully initialized environment.
+
+    ```yaml
+    after_create: |
+      git clone git@github.com:your-org/app.git .
+      npm ci
+    ```
+  </Card>
+  <Card title="before_run: Validate tools" icon="circle-check">
+    Check that all tools the agent will use are present before each turn starts. Exit non-zero to abort immediately rather than letting the agent fail mid-turn.
+
+    ```yaml
+    before_run: |
+      command -v gh >/dev/null 2>&1 || exit 1
+      command -v node >/dev/null 2>&1 || exit 1
+    ```
+  </Card>
+  <Card title="after_run: Collect artifacts" icon="box-archive">
+    Copy test results, coverage reports, or other artifacts to a shared location after each turn finishes.
+
+    ```yaml
+    after_run: |
+      mkdir -p /artifacts/$(basename $PWD)
+      cp -r coverage/ /artifacts/$(basename $PWD)/ 2>/dev/null || true
+    ```
+  </Card>
+  <Card title="before_remove: Archive workspace" icon="floppy-disk">
+    Compress and archive the workspace before Symphony deletes it, in case you need to inspect it later.
+
+    ```yaml
+    before_remove: |
+      tar -czf "/backups/$(basename $PWD)-$(date +%Y%m%d).tar.gz" \
+        -C "$(dirname $PWD)" "$(basename $PWD)" || true
+    ```
+  </Card>
+</CardGroup>
+
+<Warning>
+  Hooks with non-zero exit codes in `before_run` will abort the agent turn and send the issue into the retry queue. Keep your `before_run` hook fast and reliable. If it depends on an external service, add timeouts and fallbacks so a momentary outage does not cause unnecessary retries across all active issues.
+</Warning>
+
+<Note>
+  Hooks run as the same user that launched Symphony. Make sure the Symphony process has the filesystem and network permissions required by your hook commands. For hooks that clone private repositories, ensure the launching shell has SSH agent forwarding or the appropriate credentials available before starting Symphony.
+</Note>

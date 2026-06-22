@@ -1,0 +1,123 @@
+---
+title: "Environment Variables Reference for Symphony Operators"
+sidebarTitle: "Environment Variables"
+description: "Reference for all environment variables Symphony reads at startup: API keys, operator tokens, Slack credentials, and dashboard configuration."
+---
+
+Symphony reads configuration from both `WORKFLOW.md` and environment variables. Secret values—API keys, tokens, and webhook URLs—should always come from the environment rather than being committed to your repository. In `WORKFLOW.md`, reference any environment variable with the `$VAR_NAME` syntax; Symphony resolves these at startup.
+
+---
+
+## Required
+
+<ParamField body="LINEAR_API_KEY" type="string" required>
+  Your Linear personal API key. Symphony uses this to fetch issues, update issue states, and post comments on behalf of the agent. Reference it in `WORKFLOW.md` as:
+
+  ```yaml
+  tracker:
+    api_key: $LINEAR_API_KEY
+  ```
+
+  Generate this key in Linear under **Settings → API → Personal API Keys**.
+</ParamField>
+
+---
+
+## Operator security
+
+<ParamField body="SYMPHONY_OPERATOR_TOKEN" type="string">
+  A bearer token that protects mutating dashboard API routes and `symphonyctl` commands (pause, resume, retry, stop). Set this before exposing the Symphony dashboard on any shared or non-loopback network address.
+
+  ```bash
+  export SYMPHONY_OPERATOR_TOKEN=your-secret-operator-token
+  ```
+
+  When set, all mutating API requests must include `Authorization: Bearer <token>` in the request header.
+</ParamField>
+
+<Warning>
+  If you set `server.host: "0.0.0.0"` in `WORKFLOW.md` to expose the dashboard on the network, you **must** also set `SYMPHONY_OPERATOR_TOKEN`. Without it, anyone on the network can pause, resume, or stop your agent runs.
+</Warning>
+
+---
+
+## Slack notifications
+
+<ParamField body="SYMPHONY_SLACK_WEBHOOK_URL" type="string">
+  An incoming webhook URL for Slack notifications. When set, Symphony posts run status events (stalls, budget pauses, completions) to the configured channel. This takes precedence over bot-token authentication if both are set.
+
+  ```bash
+  export SYMPHONY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T.../B.../xxx
+  ```
+
+  Create an incoming webhook in your Slack workspace under **Apps → Incoming WebHooks**.
+</ParamField>
+
+<ParamField body="SLACK_BOT_TOKEN" type="string">
+  A Slack bot token (`xoxb-...`) for bot-based Slack notifications. Used when you prefer the Slack bot integration over a simple webhook. Requires the bot to be installed in the target workspace with appropriate scopes (`chat:write`, `channels:read`).
+</ParamField>
+
+<ParamField body="SLACK_APP_TOKEN" type="string">
+  A Slack app-level token (`xapp-...`) for socket mode, used by the Slack bot integration. Required alongside `SLACK_BOT_TOKEN` when using socket mode rather than HTTP event delivery.
+</ParamField>
+
+---
+
+## Dashboard
+
+<ParamField body="SYMPHONYCTL_BASE_URL" type="string" default="http://127.0.0.1:4321">
+  Overrides the default base URL that `symphonyctl` uses when connecting to the Symphony dashboard API. Set this when the dashboard is running on a non-default port or a remote host.
+
+  ```bash
+  export SYMPHONYCTL_BASE_URL=http://my-symphony-host:4321
+  ```
+</ParamField>
+
+---
+
+## Workflow config overrides
+
+These variables are designed to be referenced in `WORKFLOW.md` using `$VAR_NAME` syntax, letting you keep environment-specific values out of your repository.
+
+<ParamField body="SYMPHONY_LINEAR_PROJECT_SLUG" type="string">
+  The Linear project slug for the current environment. Reference it in `WORKFLOW.md` to avoid baking a production slug into your repository:
+
+  ```yaml
+  tracker:
+    project_slug: $SYMPHONY_LINEAR_PROJECT_SLUG
+  ```
+</ParamField>
+
+---
+
+## Example `.env` setup
+
+```bash
+# Required
+LINEAR_API_KEY=lin_api_xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Workflow config references
+SYMPHONY_LINEAR_PROJECT_SLUG=PROJ
+
+# Operator security (required if dashboard is network-exposed)
+SYMPHONY_OPERATOR_TOKEN=your-secret-operator-token
+
+# Slack notifications (choose webhook or bot token, not both)
+SYMPHONY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T.../B.../xxx
+
+# Dashboard CLI override (optional)
+SYMPHONYCTL_BASE_URL=http://127.0.0.1:4321
+```
+
+<Warning>
+  Never commit API keys or tokens to your repository. Use a `.env` file that is listed in `.gitignore`, or inject secrets through your CI/CD platform's secret management system.
+</Warning>
+
+<Tip>
+  In `WORKFLOW.md`, any value that starts with `$` is treated as an environment variable reference and resolved at startup. You can use this for any field, not just `api_key` and `project_slug`:
+
+  ```yaml
+  workspace:
+    root: $SYMPHONY_WORKSPACE_ROOT
+  ```
+</Tip>

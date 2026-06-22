@@ -1,0 +1,202 @@
+---
+title: "WORKFLOW.md: Your Repository-Owned Workflow Policy"
+sidebarTitle: "WORKFLOW.md"
+description: "WORKFLOW.md controls Symphony dispatch: YAML front matter sets runtime config and the Markdown body is the prompt template sent to the coding agent."
+---
+
+`WORKFLOW.md` is the single file that controls everything Symphony does: which issues to pick up, how many agents to run in parallel, what workspaces look like, and what instructions the coding agent receives. Because it lives in your repository, the workflow policy is versioned alongside your code — every change to how agents behave is a regular git commit.
+
+---
+
+## File Structure
+
+`WORKFLOW.md` has two distinct parts separated by YAML front matter delimiters:
+
+<Tabs>
+  <Tab title="YAML Front Matter">
+    The block between the opening `---` and closing `---` is parsed as YAML. It sets all runtime configuration: tracker connection, polling cadence, workspace location, concurrency limits, hook scripts, and agent settings. Symphony reads and watches this section for changes and re-applies it without restarting.
+  </Tab>
+  <Tab title="Markdown Prompt Body">
+    Everything after the closing `---` is the agent prompt template. It is rendered with [Liquid](https://shopify.github.io/liquid/)-compatible syntax. Issue fields are injected at dispatch time before the prompt is sent to the coding agent.
+  </Tab>
+</Tabs>
+
+Symphony defaults to reading `./WORKFLOW.md` from the directory where you run it. You can pass an explicit path as the first argument to `symphony`:
+
+```bash
+symphony /path/to/custom-WORKFLOW.md --acknowledge-high-trust-preview
+```
+
+<Tip>
+  Keep `WORKFLOW.md` committed in your repository so the workflow policy is versioned with your code. Teams that run multiple products can maintain one `WORKFLOW.md` per repository.
+</Tip>
+
+---
+
+## Complete Example
+
+The following is a minimal but fully functional `WORKFLOW.md`. Copy it into your repository root and update the three required fields before starting Symphony.
+
+```yaml
+---
+tracker:
+  kind: linear
+  api_key: $LINEAR_API_KEY
+  project_slug: your-linear-project-slug
+
+workspace:
+  root: ~/code/symphony-workspaces
+
+codex:
+  command: codex app-server
+
+server:
+  port: 4321
+---
+
+You are working on Linear issue {{ issue.identifier }}.
+Implement the task, validate the result, and stop at the required handoff state.
+```
+
+The three fields you must change before starting:
+
+| Field | What to set |
+|---|---|
+| `tracker.project_slug` | Your Linear project's short slug (visible in issue URLs) |
+| `workspace.root` | A local path with enough disk space for per-issue checkouts |
+| `codex.command` | The shell command that starts your coding agent |
+
+---
+
+## Template Variables
+
+The Markdown prompt body is rendered with a strict template engine. Unknown variables and unknown filters cause the render to fail so misconfigured prompts surface immediately rather than silently sending a broken instruction to the agent.
+
+<AccordionGroup>
+  <Accordion title="issue — the Linear issue being dispatched">
+    All normalized issue fields are available on the `issue` object:
+
+    | Variable | Type | Description |
+    |---|---|---|
+    | `{{ issue.identifier }}` | string | Human-readable ticket key, e.g. `PROJ-123` |
+    | `{{ issue.title }}` | string | Issue title |
+    | `{{ issue.description }}` | string \| null | Issue description body |
+    | `{{ issue.state }}` | string | Current tracker state name |
+    | `{{ issue.priority }}` | integer \| null | Priority (1 = urgent, 4 = low; null = none) |
+    | `{{ issue.url }}` | string \| null | Linear issue URL |
+    | `{{ issue.labels }}` | string[] | Labels normalized to lowercase |
+    | `{{ issue.branchName }}` | string \| null | Tracker-provided branch name, if any |
+    | `{{ issue.blockedBy }}` | object[] | Blocker refs with `id`, `identifier`, `state` |
+  </Accordion>
+  <Accordion title="attempt — retry context">
+    | Variable | Type | Description |
+    |---|---|---|
+    | `{{ attempt }}` | integer \| null | `null` on the first run; `1` or higher on retries |
+
+    Use `attempt` to give the agent additional context on retry runs — for example, instructing it to check the previous attempt's output before starting fresh.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Front Matter Sections
+
+<Note>
+  Symphony does not generate `WORKFLOW.md` for you. Create it manually using the example above or copy the full template from the [Configuration reference](/configuration/workflow-reference).
+</Note>
+
+### `tracker`
+
+Configures the Linear connection. `api_key` accepts either a literal token or a `$ENV_VAR` reference. `project_slug` is required and must match the slug visible in your Linear project URL. `active_states` and `terminal_states` control which issues Symphony dispatches and which trigger workspace cleanup.
+
+```yaml
+tracker:
+  kind: linear
+  api_key: $LINEAR_API_KEY
+  project_slug: your-linear-project-slug
+  active_states: [Todo, In Progress, In Review, Resume]
+  terminal_states: [Closed, Cancelled, Canceled, Duplicate, Done]
+```
+
+### `polling`
+
+Controls how often Symphony checks Linear for new or changed issues.
+
+```yaml
+polling:
+  interval_ms: 30000   # 30 seconds (default)
+```
+
+### `workspace`
+
+Sets the root directory under which Symphony creates per-issue workspace directories. Supports `~` expansion and `$ENV_VAR` references.
+
+```yaml
+workspace:
+  root: ~/code/symphony-workspaces
+```
+
+### `hooks`
+
+Optional shell scripts that run at workspace lifecycle events. All hooks run with the workspace directory as their working directory.
+
+```yaml
+hooks:
+  after_create: |
+    git clone https://github.com/your-org/your-repo.git .
+  before_run: |
+    git fetch origin && git reset --hard origin/main
+  after_run: null
+  before_remove: null
+  timeout_ms: 60000   # 60 seconds per hook (default)
+```
+
+See the [Hooks guide](/guides/hooks) for failure semantics and advanced patterns.
+
+### `agent`
+
+Controls concurrency and retry behavior.
+
+```yaml
+agent:
+  max_concurrent_agents: 10       # global concurrency cap (default)
+  max_turns: 20                   # max coding-agent turns per attempt (default)
+  max_retry_backoff_ms: 300000    # 5-minute back-off cap (default)
+  max_concurrent_agents_by_state: # per-state overrides (optional)
+    In Review: 2
+```
+
+### `codex`
+
+Configures the coding agent subprocess. `command` is the shell command Symphony runs in the workspace directory.
+
+```yaml
+codex:
+  command: codex app-server
+  turn_timeout_ms: 3600000    # 1 hour per turn (default)
+  stall_timeout_ms: 300000    # 5 minutes silence before stall kill (default)
+  approval_policy: never
+```
+
+### `hard_stops`
+
+Budget and iteration ceilings that prevent runaway agent sessions.
+
+```yaml
+hard_stops:
+  max_iterations: 20           # turns before STALLED
+  no_progress_turns: 3         # repeated unchanged turns before STALLED
+  max_tokens_per_unit: 1000000  # cumulative token ceiling
+  max_dollar_budget_usd: 50    # estimated dollar ceiling
+```
+
+### `server`
+
+Enables the optional local dashboard and HTTP API.
+
+```yaml
+server:
+  port: 4321   # omit or set null to disable
+```
+
+The dashboard renders a live view of running, retrying, and completed issues. Mutating API routes (pause, resume, stop) require an `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN` header. `symphonyctl` reads the same environment variable automatically.

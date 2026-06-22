@@ -1,0 +1,123 @@
+---
+title: "Tracker Configuration: Connecting Symphony to Linear"
+sidebarTitle: "Tracker"
+description: "Configure Symphony's Linear integration: API key, project slug, issue states, and polling interval. Required before Symphony can dispatch any work."
+---
+
+The `tracker` section of your `WORKFLOW.md` tells Symphony where to find issues and which ones to act on. Symphony currently supports Linear as its only issue tracker backend. Before Symphony can dispatch a single agent turn, you must provide a valid API key and project slug—everything else has sensible defaults you can tune over time.
+
+## Required fields
+
+<ParamField body="tracker.kind" type="string" required>
+  The tracker backend. The only accepted value is `"linear"`.
+
+  ```yaml
+  tracker:
+    kind: linear
+  ```
+</ParamField>
+
+<ParamField body="tracker.api_key" type="string" required>
+  Your Linear personal API key. Always use the `$LINEAR_API_KEY` environment variable reference rather than pasting the key directly into `WORKFLOW.md`.
+
+  ```yaml
+  tracker:
+    api_key: $LINEAR_API_KEY
+  ```
+</ParamField>
+
+<ParamField body="tracker.project_slug" type="string" required>
+  The short identifier for your Linear project. This is the prefix visible in issue URLs—for example, in `https://linear.app/myteam/issue/PROJ-42`, the slug is `PROJ`. Use `$SYMPHONY_LINEAR_PROJECT_SLUG` to keep production slugs out of your repository.
+
+  ```yaml
+  tracker:
+    project_slug: $SYMPHONY_LINEAR_PROJECT_SLUG
+  ```
+</ParamField>
+
+<Warning>
+  Never hardcode your API key in `WORKFLOW.md`. Use `api_key: $LINEAR_API_KEY` and export the environment variable before starting Symphony. A leaked key grants full read/write access to your Linear workspace.
+</Warning>
+
+---
+
+## Optional fields
+
+<ParamField body="tracker.active_states" type="string[]" default='["Todo", "In Progress", "In Review", "Resume"]'>
+  The Linear issue states that are eligible for Symphony to dispatch. Any issue whose state is not on this list is ignored, regardless of project membership. Customize this list to match the workflow states defined in your Linear team settings.
+
+  ```yaml
+  tracker:
+    active_states: [Todo, In Progress]
+  ```
+</ParamField>
+
+<ParamField body="tracker.terminal_states" type="string[]" default='["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]'>
+  Issue states that are considered permanently finished. When an issue moves into one of these states, Symphony tears down its workspace and releases the concurrency slot. The list includes both `Cancelled` and `Canceled` to handle both spelling conventions across Linear workspaces.
+
+  ```yaml
+  tracker:
+    terminal_states: [Done, Cancelled, Closed]
+  ```
+</ParamField>
+
+<ParamField body="tracker.endpoint" type="string" default="https://api.linear.app/graphql">
+  The Linear GraphQL API endpoint. You do not need to change this unless you are routing traffic through a proxy or a self-hosted Linear instance.
+</ParamField>
+
+<ParamField body="polling.interval_ms" type="number" default="30000">
+  How often Symphony polls Linear for new or changed issues, in milliseconds. The default is 30 seconds. Increase this value to reduce API calls in low-traffic environments.
+
+  ```yaml
+  polling:
+    interval_ms: 60000
+  ```
+</ParamField>
+
+---
+
+## Finding your credentials
+
+<Accordion title="Getting your Linear API key">
+  1. Open Linear and go to **Settings** (bottom-left avatar menu).
+  2. Select **API** in the left sidebar.
+  3. Under **Personal API Keys**, click **Create key**.
+  4. Give the key a descriptive name (e.g. `symphony-prod`), then copy the generated value.
+  5. Set it as an environment variable before starting Symphony:
+
+  ```bash
+  export LINEAR_API_KEY=lin_api_xxxxxxxxxxxxxxxxxxxxxxxx
+  ```
+</Accordion>
+
+<Accordion title="Getting your project slug">
+  Open any issue in the target Linear project. The URL follows this pattern:
+
+  ```
+  https://linear.app/<team>/issue/<SLUG>-<number>
+  ```
+
+  The `SLUG` is the uppercase prefix before the issue number—for example, in `https://linear.app/mobilyze/issue/PROJ-42`, the project slug is `PROJ`.
+
+  You can also find this under **Settings → Teams → \[Your Team\] → Identifier** in Linear.
+</Accordion>
+
+---
+
+## Example configuration
+
+```yaml
+tracker:
+  kind: linear
+  api_key: $LINEAR_API_KEY
+  project_slug: $SYMPHONY_LINEAR_PROJECT_SLUG
+  active_states: [Todo, In Progress]
+  terminal_states: [Done, Cancelled, Closed]
+
+polling:
+  interval_ms: 60000
+```
+
+<Tip>
+  If your Linear workspace uses custom state names, update `active_states` and `terminal_states` to match exactly. Symphony does a case-sensitive string comparison against the state name as it appears in Linear.
+</Tip>

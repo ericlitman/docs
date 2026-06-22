@@ -1,0 +1,313 @@
+---
+title: "WORKFLOW.md Full Configuration Reference for Symphony"
+sidebarTitle: "WORKFLOW Reference"
+description: "Complete reference for every WORKFLOW.md front matter field: tracker, polling, workspace, agent, codex, hard_stops, server, and observability settings."
+---
+
+`WORKFLOW.md` is the single configuration file that controls how Symphony dispatches and runs agents in your repository. Every field in the YAML front matter block—from issue tracker credentials to per-run budget ceilings—lives here. Symphony reads this file at startup and hot-reloads it on change, so most adjustments take effect without a restart.
+
+## Full annotated template
+
+The following template contains every supported field with its default value and inline comments. Copy it into your repository as `WORKFLOW.md`, fill in the required fields, and delete or comment out anything you want to leave at its default.
+
+```yaml
+---
+# ============================================================
+# tracker — Issue tracker connection (currently only "linear")
+# ============================================================
+tracker:
+  kind: linear
+  endpoint: https://api.linear.app/graphql
+  api_key: $LINEAR_API_KEY
+  project_slug: $SYMPHONY_LINEAR_PROJECT_SLUG
+  active_states: [Todo, In Progress, In Review, Resume]
+  terminal_states: [Closed, Cancelled, Canceled, Duplicate, Done]
+
+escalation_state: Blocked
+
+# ============================================================
+# polling — How often Symphony checks for new/changed issues
+# ============================================================
+polling:
+  interval_ms: 30000
+
+# ============================================================
+# workspace — Per-issue working directory management
+# ============================================================
+workspace:
+  root: /tmp/symphony_workspaces
+
+# ============================================================
+# hooks — Shell commands run at workspace lifecycle events
+# ============================================================
+hooks:
+  after_create: null
+  before_run: null
+  after_run: null
+  before_remove: null
+  timeout_ms: 60000
+
+# ============================================================
+# agent — Concurrency and retry behaviour
+# ============================================================
+agent:
+  max_concurrent_agents: 10
+  max_turns: 20
+  max_retry_attempts: 5
+  max_retry_backoff_ms: 300000
+  max_concurrent_agents_by_state: {}
+
+# ============================================================
+# codex — Codex app-server process configuration
+# ============================================================
+codex:
+  command: codex app-server
+  ephemeral_home: false
+  disable_skills: false
+  approval_policy: never
+  thread_sandbox: null
+  turn_sandbox_policy: null
+  turn_timeout_ms: 3600000
+  stall_timeout_ms: 300000
+
+# ============================================================
+# hard_stops — Per-unit loop ceilings
+# ============================================================
+hard_stops:
+  max_iterations: 20
+  no_progress_turns: 3
+  max_tokens_per_unit: 1000000
+  max_dollar_budget_usd: 50
+  premium_budget_pause_ratio: 0.8
+  estimated_cost_per_1k_tokens_usd: 0.05
+
+# ============================================================
+# server — Built-in HTTP status server (optional)
+# ============================================================
+server:
+  port: null
+
+# ============================================================
+# observability — Live dashboard refresh behavior
+# ============================================================
+observability:
+  dashboard_enabled: true
+  refresh_ms: 1000
+  render_interval_ms: 16
+---
+```
+
+---
+
+## `tracker`
+
+The `tracker` section connects Symphony to your issue tracker. Linear is the only supported backend.
+
+<ParamField body="tracker.kind" type="string" required>
+  The tracker backend. Must be `"linear"`. No other value is currently accepted.
+</ParamField>
+
+<ParamField body="tracker.api_key" type="string" required>
+  Your Linear personal API key. Use `$LINEAR_API_KEY` to read from the environment instead of hardcoding the value.
+</ParamField>
+
+<ParamField body="tracker.project_slug" type="string" required>
+  The short identifier for your Linear project, visible in issue URLs (e.g. `my-project` in `linear.app/team/issue/my-project-123`). Use `$SYMPHONY_LINEAR_PROJECT_SLUG` to avoid baking a production slug into the repository.
+</ParamField>
+
+<ParamField body="tracker.endpoint" type="string" default="https://api.linear.app/graphql">
+  The Linear GraphQL endpoint. You do not need to change this unless you are routing traffic through a proxy.
+</ParamField>
+
+<ParamField body="tracker.active_states" type="string[]" default='["Todo", "In Progress", "In Review", "Resume"]'>
+  Issue states that are eligible for Symphony to pick up and dispatch to an agent. Any issue whose state is not in this list is ignored.
+</ParamField>
+
+<ParamField body="tracker.terminal_states" type="string[]" default='["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]'>
+  Issue states that are considered permanently finished. When an issue reaches one of these states, Symphony tears down its workspace.
+</ParamField>
+
+<ParamField body="escalation_state" type="string" default="Blocked">
+  The Linear state Symphony moves an issue to when it escalates for operator review. Keep this out of `active_states` unless your workflow has an explicit recovery contract for that state.
+</ParamField>
+
+---
+
+## `polling`
+
+<ParamField body="polling.interval_ms" type="number" default="30000">
+  How often Symphony polls Linear for new or changed issues, in milliseconds. The default is 30 seconds (30000 ms).
+</ParamField>
+
+---
+
+## `workspace`
+
+<ParamField body="workspace.root" type="string" default="<os.tmpdir()>/symphony_workspaces">
+  The root directory under which Symphony creates per-issue working directories. Supports `~` expansion, relative paths (resolved from `WORKFLOW.md`), and `$ENV_VAR` references.
+</ParamField>
+
+---
+
+## `hooks`
+
+Hooks are optional shell commands that Symphony executes at key points in a workspace's lifecycle. Set any hook to `null` or omit it to skip.
+
+<ParamField body="hooks.after_create" type="string | null" default="null">
+  Shell command to run after a new workspace directory is created. Use this to clone a repository, install dependencies, or set up fixtures.
+</ParamField>
+
+<ParamField body="hooks.before_run" type="string | null" default="null">
+  Shell command to run before each agent turn starts. If this command exits with a non-zero code, the turn is aborted.
+</ParamField>
+
+<ParamField body="hooks.after_run" type="string | null" default="null">
+  Shell command to run after each agent turn finishes. Errors are suppressed — a non-zero exit does not fail the run.
+</ParamField>
+
+<ParamField body="hooks.before_remove" type="string | null" default="null">
+  Shell command to run before a workspace is removed. Errors are suppressed.
+</ParamField>
+
+<ParamField body="hooks.timeout_ms" type="number" default="60000">
+  Maximum time in milliseconds that any single hook may run before Symphony kills it. Default is 60 seconds.
+</ParamField>
+
+---
+
+## `agent`
+
+<ParamField body="agent.max_concurrent_agents" type="number" default="10">
+  The maximum number of issues Symphony processes simultaneously across all states.
+</ParamField>
+
+<ParamField body="agent.max_concurrent_agents_by_state" type="object" default="{}">
+  Per-state concurrency overrides. Keys are Linear state names; values are integer concurrency caps. When set, the per-state cap takes precedence over `max_concurrent_agents` for issues in that state.
+
+  ```yaml
+  agent:
+    max_concurrent_agents_by_state:
+      In Review: 2
+  ```
+</ParamField>
+
+<ParamField body="agent.max_turns" type="number" default="20">
+  Maximum number of Codex turns allowed per run attempt before Symphony considers the run exhausted.
+</ParamField>
+
+<ParamField body="agent.max_retry_attempts" type="number" default="5">
+  How many times Symphony retries a failed run before marking the issue as stalled.
+</ParamField>
+
+<ParamField body="agent.max_retry_backoff_ms" type="number" default="300000">
+  The exponential back-off ceiling for retry delays, in milliseconds. Default is 5 minutes (300000 ms).
+</ParamField>
+
+---
+
+## `codex`
+
+<ParamField body="codex.command" type="string" default="codex app-server">
+  The shell command used to launch the Codex app-server process. Add `--config shell_environment_policy.inherit=all` if agent turns need to read environment variables from the shell that started Symphony.
+</ParamField>
+
+<ParamField body="codex.approval_policy" type="string" default="never">
+  The Codex approval policy, passed through to the app-server. Common values: `never`, `on-request`, `on-failure`.
+</ParamField>
+
+<ParamField body="codex.ephemeral_home" type="boolean" default="false">
+  When `true`, launches Codex with a temporary `CODEX_HOME` that contains only the operator auth file. Use this for headless workers that must not inherit global hooks, plugins, or `AGENTS.md` from a development environment.
+</ParamField>
+
+<ParamField body="codex.disable_skills" type="boolean" default="false">
+  When used with `ephemeral_home: true`, writes a generated `config.toml` that disables discovered Codex skills for the worker. This removes the skills inventory from the startup context without touching the operator's real Codex config.
+</ParamField>
+
+<ParamField body="codex.turn_timeout_ms" type="number" default="3600000">
+  Maximum wall-clock time in milliseconds for a complete agent turn. Default is 1 hour (3600000 ms).
+</ParamField>
+
+<ParamField body="codex.stall_timeout_ms" type="number" default="300000">
+  Maximum time in milliseconds that a running agent may be silent before Symphony declares it stalled and stops it. Default is 5 minutes (300000 ms).
+</ParamField>
+
+<ParamField body="codex.thread_sandbox" type="string | null" default="null">
+  Thread-level sandbox mode passed through to Codex. Example value: `workspace-write`.
+</ParamField>
+
+<ParamField body="codex.turn_sandbox_policy" type="object | null" default="null">
+  Per-turn sandbox policy object passed through to Codex. Useful for granting or restricting network access and filesystem writes on a per-turn basis.
+
+  ```yaml
+  codex:
+    turn_sandbox_policy:
+      type: workspaceWrite
+      writableRoots:
+        - /tmp/symphony_workspaces
+      readOnlyAccess:
+        type: fullAccess
+      networkAccess: true
+  ```
+</ParamField>
+
+---
+
+## `hard_stops`
+
+Hard stops are guardrails that prevent any single agent run from consuming unbounded resources. See the [Hard Stops reference](/configuration/hard-stops) for the full breakdown of what happens when each limit is hit.
+
+<ParamField body="hard_stops.max_iterations" type="number" default="20">
+  Maximum turns allowed before the run is marked `STALLED`.
+</ParamField>
+
+<ParamField body="hard_stops.no_progress_turns" type="number" default="3">
+  Repeated unchanged turns allowed before no-progress `STALLED` is declared. Set to `0` to disable no-progress detection entirely.
+</ParamField>
+
+<ParamField body="hard_stops.max_tokens_per_unit" type="number" default="1000000">
+  Maximum cumulative tokens across a run before the issue is moved to `PAUSED-budget`.
+</ParamField>
+
+<ParamField body="hard_stops.max_dollar_budget_usd" type="number" default="50">
+  Maximum estimated dollar spend before the issue is moved to `PAUSED-budget`.
+</ParamField>
+
+<ParamField body="hard_stops.premium_budget_pause_ratio" type="number" default="0.8">
+  Pause early when premium model spend reaches this fraction of the dollar ceiling. For example, `0.8` pauses at 80% of `max_dollar_budget_usd`.
+</ParamField>
+
+<ParamField body="hard_stops.estimated_cost_per_1k_tokens_usd" type="number" default="0.05">
+  Estimated cost per 1,000 tokens used when a provider reports token counts but not dollar amounts.
+</ParamField>
+
+---
+
+## `server`
+
+<ParamField body="server.port" type="number | null" default="null">
+  Port for the built-in HTTP status dashboard. Set to a number to enable (e.g. `4321`). Leave as `null` or omit to keep the server disabled.
+</ParamField>
+
+<ParamField body="server.host" type="string | null" default="null">
+  Bind address for the dashboard server. `null` binds to `127.0.0.1` (loopback only).
+</ParamField>
+
+<Warning>
+  Setting `server.host` to `"0.0.0.0"` exposes an unauthenticated mutating HTTP surface—including pipeline pause/resume and issue stop—to your network. Only use this on a trusted network segment and always set `SYMPHONY_OPERATOR_TOKEN`.
+</Warning>
+
+---
+
+## `observability`
+
+<ParamField body="observability.dashboard_enabled" type="boolean" default="true">
+  Whether to enable live updates for the HTTP dashboard.
+</ParamField>
+
+<ParamField body="observability.refresh_ms" type="number" default="1000">
+  Heartbeat interval in milliseconds for live dashboard refreshes. Default is 1 second.
+</ParamField>
+
+<ParamField body="observability.render_interval_ms" type="number" default="16">
+  Minimum spacing between pushed dashboard renders in milliseconds. Default is 16 ms (approximately 60 FPS).
+</ParamField>

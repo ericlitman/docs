@@ -1,0 +1,133 @@
+---
+title: "Symphony Quickstart: Run Your First Agent in Minutes"
+sidebarTitle: "Quickstart"
+description: "Install Symphony, create a WORKFLOW.md for your repo, and start your first autonomous agent run against a Linear project in just a few commands."
+---
+
+By the end of this guide you will have Symphony running locally, watching a Linear project, and autonomously dispatching a coding agent to implement your first issue. The whole setup takes less than five minutes.
+
+## Prerequisites
+
+Before you begin, make sure you have the following:
+
+- **Node.js >= 22** — check with `node --version`
+- **A repository** with a `WORKFLOW.md` file (you'll create one in Step 2)
+- **A Linear API key** — generate one at [linear.app/settings/api](https://linear.app/settings/api)
+- **A coding agent runtime** that supports app-server mode, such as `codex app-server`
+
+<Steps>
+  <Step title="Install Symphony">
+    Install the Symphony CLI globally so the `symphony` command is available anywhere on your system.
+
+    ```bash
+    npm install -g symphony-ts
+    ```
+
+    Verify the installation succeeded:
+
+    ```bash
+    symphony --help
+    ```
+
+    You should see the usage text listing available flags. You can also check the installed version:
+
+    ```bash
+    symphony --version
+    ```
+  </Step>
+
+  <Step title="Create WORKFLOW.md">
+    Navigate to the repository you want Symphony to operate on, then create a `WORKFLOW.md` file at the repository root. Symphony reads this file to determine which Linear project to watch, where to store workspaces, and what instructions to give the coding agent.
+
+    Copy the minimal starter template below and update the three fields marked with comments:
+
+    ```yaml
+    ---
+    tracker:
+      kind: linear
+      api_key: $LINEAR_API_KEY
+      project_slug: your-linear-project-slug   # change this
+    workspace:
+      root: ~/code/symphony-workspaces          # change this
+    codex:
+      command: codex app-server                 # change this if needed
+    server:
+      port: 4321
+    ---
+
+    You are working on Linear issue {{ issue.identifier }}.
+    Implement the task, validate the result, and stop at the required handoff state.
+    ```
+
+    The fields you must update before starting Symphony:
+
+    - **`tracker.project_slug`** — the short identifier from your Linear project URL (e.g. `ENG`, `PROD`).
+    - **`workspace.root`** — the directory where Symphony will create per-issue workspaces. It must be writable and have enough disk space for your agent's work.
+    - **`codex.command`** — the command to launch your coding agent. Use `codex app-server` for the OpenAI Codex CLI. Add `--config shell_environment_policy.inherit=all` if the agent needs environment variables from your shell.
+
+    <Tip>
+      Symphony does not generate `WORKFLOW.md` for you — the file is intentionally owned by your repository so your team can review workflow policy changes like any other code change.
+    </Tip>
+  </Step>
+
+  <Step title="Set your Linear API key">
+    Export your Linear API key into the current shell session. The `$LINEAR_API_KEY` reference in `WORKFLOW.md` reads from this environment variable at startup.
+
+    ```bash
+    export LINEAR_API_KEY=your-linear-token
+    ```
+
+    For persistent configuration, add this export to your shell profile (e.g. `~/.zshrc` or `~/.bashrc`) or use a secrets manager appropriate for your environment.
+  </Step>
+
+  <Step title="Start Symphony">
+    Launch Symphony from your repository root, passing the path to your `WORKFLOW.md` and the required acknowledgement flag.
+
+    ```bash
+    symphony ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+    ```
+
+    If your `WORKFLOW.md` is in the current directory, you can omit the path entirely:
+
+    ```bash
+    symphony --acknowledge-high-trust-preview --port 4321
+    ```
+
+    Symphony will start polling Linear immediately. Open the dashboard in your browser to see live run status:
+
+    **[http://localhost:4321](http://localhost:4321)**
+
+    The dashboard renders a server-side snapshot on load and then streams live updates as issues are dispatched, agents run, and states change.
+  </Step>
+</Steps>
+
+<Note>
+  The `--acknowledge-high-trust-preview` flag is required every time you start Symphony. It confirms that you understand Symphony runs coding agents autonomously in your environment and that you have taken responsibility for securing that environment. Symphony will refuse to start without it.
+</Note>
+
+## Run Without Installing
+
+If you prefer not to install Symphony globally, run it on demand with `npx`:
+
+```bash
+npx symphony-ts ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+`npx` downloads and runs the latest published version of `symphony-ts` without modifying your global `PATH`.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="How Symphony Works" icon="sitemap" href="/concepts/how-symphony-works">
+    Understand the polling loop, workspace lifecycle, and agent dispatch in depth.
+  </Card>
+  <Card title="WORKFLOW.md Reference" icon="file-code" href="/configuration/workflow-reference">
+    See every supported configuration field with defaults and inline documentation.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/cli/symphony">
+    Explore all available flags for `symphony` and `symphonyctl`.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Learn about global install, npx, and building from source.
+  </Card>
+</CardGroup>

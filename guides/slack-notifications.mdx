@@ -1,0 +1,104 @@
+---
+title: "Configure Slack Notifications for Symphony Pipeline Events"
+sidebarTitle: "Slack Notifications"
+description: "Configure Symphony to send Slack notifications for pipeline events using an incoming webhook URL or a Slack bot token paired with a notify channel setting."
+---
+
+Symphony can notify your team in Slack when important pipeline events occur — agent completions, failures, pauses, and other state transitions that operators need to know about. There are two ways to connect Symphony to Slack: an **incoming webhook** (simpler, no bot account required) or a **bot token** (more flexible, lets you post to any channel your bot is a member of). Both methods require `notifications.slack_enabled` to be `true`, which is the default.
+
+<Tabs>
+  <Tab title="Incoming Webhook (recommended)">
+
+An incoming webhook is a single URL that posts a message to a fixed Slack channel. It is the fastest way to get notifications working and requires no bot permissions.
+
+**Step 1: Create a Slack app and enable incoming webhooks**
+
+1. Go to [api.slack.com/apps](https://api.slack.com/apps) and click **Create New App → From scratch**.
+2. Give the app a name (for example, `Symphony`) and pick your workspace.
+3. Under **Features**, click **Incoming Webhooks** and toggle **Activate Incoming Webhooks** to on.
+4. Click **Add New Webhook to Workspace**, select the channel where Symphony should post, and click **Allow**.
+5. Copy the webhook URL — it looks like `https://hooks.slack.com/services/T.../B.../xxx`.
+
+**Step 2: Export the webhook URL**
+
+```bash
+export SYMPHONY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T.../B.../xxx
+```
+
+**Step 3: Confirm notifications are enabled in WORKFLOW.md**
+
+`notifications.slack_enabled` defaults to `true`, so you only need to add it explicitly to disable notifications. Your WORKFLOW.md does not need changes unless you previously disabled it:
+
+```yaml
+notifications:
+  slack_enabled: true
+```
+
+Start Symphony with the webhook URL in your environment and notifications will begin immediately. The `SYMPHONY_SLACK_WEBHOOK_URL` environment variable takes precedence over any bot-token configuration if both are present.
+
+<Warning>
+  Never commit your webhook URL to your repository. Webhook URLs contain an embedded secret token and grant anyone who holds them the ability to post messages to your Slack channel. Always set `SYMPHONY_SLACK_WEBHOOK_URL` as an environment variable, not as a hardcoded value in `WORKFLOW.md`.
+</Warning>
+
+  </Tab>
+  <Tab title="Bot Token">
+
+A bot token lets you post to any channel your bot is invited to, and gives you more control over the bot's display name, icon, and Slack App Directory listing.
+
+**Step 1: Create a Slack app with a bot token**
+
+1. Go to [api.slack.com/apps](https://api.slack.com/apps) and click **Create New App → From scratch**.
+2. Under **Features**, click **OAuth & Permissions**.
+3. Under **Bot Token Scopes**, add `chat:write`.
+4. Click **Install to Workspace** and authorize the app.
+5. Copy the **Bot User OAuth Token** — it starts with `xoxb-`.
+
+**Step 2: Invite the bot to a channel**
+
+In Slack, open the channel where you want Symphony to post and type `/invite @YourBotName`.
+
+**Step 3: Export the bot token**
+
+```bash
+export SLACK_BOT_TOKEN=xoxb-your-token-here
+```
+
+**Step 4: Configure the channel in WORKFLOW.md**
+
+```yaml
+server:
+  slack_notify_channel: "#symphony-alerts"
+notifications:
+  slack_enabled: true
+```
+
+The channel name must match the channel where your bot is a member. Symphony uses `SLACK_BOT_TOKEN` from the environment and the channel from `server.slack_notify_channel` to post notifications.
+
+<Warning>
+  Never commit your bot token to your repository. Treat `SLACK_BOT_TOKEN` the same as a password — use environment variables, a secrets manager, or a `.env` file that is excluded from version control.
+</Warning>
+
+  </Tab>
+</Tabs>
+
+<Note>
+  `SYMPHONY_SLACK_WEBHOOK_URL` takes precedence over bot-token configuration. If both are present in the environment, Symphony uses the webhook and ignores `SLACK_BOT_TOKEN` and `server.slack_notify_channel`. Both transports require `notifications.slack_enabled: true` (which defaults to `true`). Set `notifications.slack_enabled: false` in your WORKFLOW.md to disable Slack notifications entirely regardless of which environment variables are set.
+</Note>
+
+## Verifying the configuration
+
+Start Symphony and watch the structured log output on stderr. You will see a `notifier_init` event that confirms which transport was selected:
+
+```json
+{"level":"info","event":"notifier_init","enabled":true,"transport":"webhook","slackEnabled":true,"webhookPresent":true}
+```
+
+If `enabled` is `false` or `transport` is `"none"`, check that:
+
+- `SYMPHONY_SLACK_WEBHOOK_URL` or `SLACK_BOT_TOKEN` is exported in your shell
+- `notifications.slack_enabled` is not set to `false` in your WORKFLOW.md
+- `server.slack_notify_channel` is set when using the bot-token path
+
+<Tip>
+  For quick testing, you can create a private Slack channel, add your bot or webhook to it, and point Symphony there before switching to your team's shared alerts channel.
+</Tip>

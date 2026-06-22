@@ -1,0 +1,75 @@
+---
+title: "Symphony: Autonomous Coding Agents for Your Backlog"
+sidebarTitle: "Home"
+description: "Symphony runs coding agents on your Linear backlog — dispatching implementation, review, and cleanup while your team stays focused on decisions."
+---
+
+Symphony is a long-running orchestration service that reads eligible issues from your Linear board, creates a dedicated workspace for each one, and autonomously runs a coding agent inside that boundary — so your team spends time on decisions, not supervision. Every issue gets its own isolated environment, your workflow policy lives in your repository as a `WORKFLOW.md` file, and operators retain full visibility through a live dashboard and the `symphonyctl` control client.
+
+<CardGroup cols={2}>
+  <Card title="Introduction" icon="book" href="/introduction">
+    Understand what Symphony does, how it works, and when it's the right fit for your team.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install Symphony, write your first `WORKFLOW.md`, and launch your first autonomous agent run.
+  </Card>
+  <Card title="How Symphony Works" icon="sitemap" href="/concepts/how-symphony-works">
+    Explore the polling loop, workspace lifecycle, agent dispatch, and retry model in depth.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/cli/symphony">
+    See every flag, environment variable, and exit code for the `symphony` and `symphonyctl` commands.
+  </Card>
+</CardGroup>
+
+## Get Up and Running
+
+<Steps>
+  <Step title="Install Symphony">
+    Install the CLI globally so `symphony` is available on your `PATH`.
+
+    ```bash
+    npm install -g symphony-ts
+    ```
+  </Step>
+  <Step title="Create WORKFLOW.md">
+    Add a `WORKFLOW.md` file to your repository root. This file tells Symphony which Linear project to watch, where to create workspaces, and what instructions to give the coding agent.
+
+    ```yaml
+    ---
+    tracker:
+      kind: linear
+      api_key: $LINEAR_API_KEY
+      project_slug: your-linear-project-slug
+    workspace:
+      root: ~/code/symphony-workspaces
+    codex:
+      command: codex app-server
+    server:
+      port: 4321
+    ---
+
+    You are working on Linear issue {{ issue.identifier }}.
+    Implement the task, validate the result, and stop at the required handoff state.
+    ```
+  </Step>
+  <Step title="Export LINEAR_API_KEY">
+    Export your Linear API key into the shell environment before starting Symphony.
+
+    ```bash
+    export LINEAR_API_KEY=your-linear-token
+    ```
+  </Step>
+  <Step title="Start Symphony">
+    Launch the orchestrator from your repository root. The `--acknowledge-high-trust-preview` flag is required and confirms you are running in a trusted environment.
+
+    ```bash
+    symphony ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+    ```
+
+    Open [http://localhost:4321](http://localhost:4321) to see the live operator dashboard.
+  </Step>
+</Steps>
+
+<Note>
+  Symphony is a high-trust preview intended for trusted environments only. It runs coding agents autonomously with write access to your workspaces. Do not run Symphony in shared or untrusted environments.
+</Note>

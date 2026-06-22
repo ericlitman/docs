@@ -1,0 +1,67 @@
+---
+title: "Symphony: Autonomous Agent Orchestration for Linear"
+sidebarTitle: "Introduction"
+description: "Learn what Symphony does, how it turns your Linear backlog into autonomous agent runs, and when it's the right tool for your team."
+---
+
+Symphony is a long-running orchestration service that monitors your Linear board, creates a deterministic per-issue workspace for each eligible ticket, and runs a coding agent inside that workspace to implement the work. When an issue reaches a terminal state — such as Done or Cancelled — Symphony cleans up the workspace automatically. Operators stay in control at every step through a live web dashboard, a JSON API, and the `symphonyctl` command-line client.
+
+## What Symphony Does
+
+Symphony runs as a background service alongside your normal development workflow. Once started, it:
+
+- **Polls your tracker** — Symphony checks Linear on a configurable interval (default: every 30 seconds) and picks up issues that enter an active state such as *Todo* or *In Progress*.
+- **Creates isolated workspaces** — Each issue gets its own dedicated directory so agent runs never interfere with one another or with your main working tree.
+- **Runs your coding agent** — Symphony launches the agent runtime you specify (such as `codex app-server`) inside the per-issue workspace, passing it the rendered prompt from your `WORKFLOW.md`.
+- **Exposes a live dashboard and JSON API** — When you set a port, Symphony serves a server-rendered status page that updates in real time over server-sent events. Read-only routes are open; mutating routes require an `Authorization: Bearer` token.
+- **Manages retries, reconciliation, and cleanup** — Failed or stalled runs are retried with exponential back-off. Terminal issues trigger workspace cleanup. Operators can intervene at any point via `symphonyctl`.
+
+## Key Benefits
+
+**Isolated workspaces per issue.** Every ticket gets its own directory. Agents do not share mutable state, which means a broken run on one issue cannot corrupt another.
+
+**Repository-owned workflow policy.** Your `WORKFLOW.md` file lives inside your repository alongside your code. It defines which tracker to watch, where to create workspaces, and what instructions to give the agent. Updating the policy is a normal code review.
+
+**Operator visibility via dashboard and `symphonyctl`.** The built-in HTTP dashboard shows live run status for every active issue. `symphonyctl` lets operators pause, resume, or inspect individual runs without restarting the service.
+
+## What You Get
+
+Once Symphony is running against your Linear board, you have access to:
+
+- **Polling tracker** — continuous monitoring of your Linear project for state changes.
+- **Per-issue workspaces** — deterministic, isolated directories created and cleaned up automatically.
+- **Coding agent runs** — autonomous implementation turns driven by your `WORKFLOW.md` prompt template.
+- **Dashboard and JSON API** — a live web UI and structured HTTP endpoints for operator visibility.
+- **Retry and reconciliation state** — exponential back-off retries, stall detection, and cleanup tracked per issue and surfaced to operators.
+
+## Get Started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run Symphony against a Linear project in under 5 minutes.
+  </Card>
+  <Card title="Core Concepts" icon="sitemap" href="/concepts/how-symphony-works">
+    Understand the polling loop, workspace lifecycle, and agent dispatch model.
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/workflow-reference">
+    See every supported field in `WORKFLOW.md` with defaults and inline documentation.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/cli/symphony">
+    Explore all flags and options for `symphony` and `symphonyctl`.
+  </Card>
+</CardGroup>
+
+## Roadmap
+
+| Feature | Status |
+|---|---|
+| Linear integration | ✅ Complete |
+| GitHub Projects support | 🟡 Planned |
+| Local board GUI | 🟡 Planned |
+| Additional coding agents (e.g. Claude Code scheduling) | 🟡 Planned |
+
+If there is a platform or agent runtime you want Symphony to support, open an issue and let the team know.
+
+<Warning>
+  Symphony is intended for trusted environments only. It runs coding agents autonomously with write access to your workspaces and repository. Do not deploy it in shared, public-facing, or otherwise untrusted environments.
+</Warning>

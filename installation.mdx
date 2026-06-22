@@ -1,0 +1,100 @@
+---
+title: "Symphony Installation: Global, npx, and From Source"
+sidebarTitle: "Installation"
+description: "Install Symphony globally with npm, run it on-demand with npx, or build from source for development. Requires Node.js 22 or later."
+---
+
+Symphony ships as the `symphony-ts` package on npm. You can install it globally for everyday use, run it on demand with `npx`, or build directly from source if you are contributing to Symphony itself. All three paths are covered below.
+
+## Requirements
+
+Make sure the following are in place before installing:
+
+- **Node.js >= 22** — required for all installation methods. Check with `node --version`.
+- **pnpm >= 10** — required only for source builds. Not needed for npm/npx installs.
+- **A Linear API key** — generated at [linear.app/settings/api](https://linear.app/settings/api).
+- **A coding agent with app-server support** — such as the [OpenAI Codex CLI](https://github.com/openai/codex) running `codex app-server`.
+
+## Global Installation
+
+Install Symphony globally to make the `symphony` command available anywhere on your system.
+
+<CodeGroup>
+  ```bash npm
+  npm install -g symphony-ts
+  ```
+
+  ```bash yarn
+  yarn global add symphony-ts
+  ```
+
+  ```bash pnpm
+  pnpm add -g symphony-ts
+  ```
+</CodeGroup>
+
+### Verify the Installation
+
+After installation, confirm that the CLI is available and responding:
+
+```bash
+symphony --help
+```
+
+Check the installed version:
+
+```bash
+symphony --version
+```
+
+You should see output like `symphony-ts 2026.03.23.1`. If the command is not found, ensure your package manager's global `bin` directory is on your `PATH`.
+
+## Run On Demand with npx
+
+If you do not want a global install, use `npx` to download and run Symphony on demand without affecting your system `PATH`:
+
+```bash
+npx symphony-ts ./WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+`npx` fetches the latest published version of `symphony-ts` each time unless a cached version is available. This is a good option for one-off runs or CI environments.
+
+## Build from Source
+
+Use this path if you are developing or extending Symphony itself.
+
+```bash
+git clone https://github.com/mobilyze-llc/symphony-ts
+cd symphony-ts
+pnpm install
+pnpm build
+node dist/src/cli/main.js --help
+```
+
+The build compiles TypeScript to `dist/src/`. The `node dist/src/cli/main.js` invocation runs the CLI directly from the build output without a global install.
+
+To run the full check suite after building:
+
+```bash
+pnpm test        # run all tests once
+pnpm typecheck   # TypeScript type check only
+pnpm lint        # Biome lint check
+pnpm format      # Biome auto-format
+```
+
+## Available Binaries
+
+A global install of `symphony-ts` places several commands on your `PATH`. The ones intended for everyday operator use are:
+
+| Binary | Description |
+|---|---|
+| `symphony` | Main orchestrator CLI — starts the Symphony service against a `WORKFLOW.md` |
+| `symphonyctl` | Operator control client — inspect, pause, and resume individual agent runs |
+| `symphony-backlog-audit` | Backlog audit tool — reviews a Linear project backlog for readiness |
+| `symphony-spec-review-watch` | Spec review watcher — monitors repositories for spec review events |
+
+For most operators, `symphony` and `symphonyctl` are the two binaries you will use day to day.
+
+<Note>
+  Engine requirements: Node.js `>= 22.0.0` for all installs; pnpm `>= 10.0.0` for source builds only. The published `symphony-ts` package specifies these constraints and will warn or error if your environment does not meet them.
+</Note>

@@ -1,0 +1,121 @@
+---
+title: "Connect Symphony to Your Linear Project in Minutes"
+sidebarTitle: "Linear Setup"
+description: "Set up Linear integration for Symphony: create an API key, find your project slug, configure issue states, and validate the connection before first run."
+---
+
+Symphony reads work directly from Linear, polling your board every 30 seconds for issues that match your configured active states. Before your first run, you need a Linear API key, your project slug, and a `WORKFLOW.md` file that tells Symphony how to talk to your board. This guide walks you through each step and explains how to customize state matching to fit your team's workflow.
+
+<Steps>
+
+### Create a Linear API key
+
+Open Linear and navigate to **Settings → API → Personal API Keys**, then click **Create key**. Give the key a descriptive label like `symphony-local` so you can revoke it later if needed.
+
+Once the key is created, copy it and export it in your shell:
+
+```bash
+export LINEAR_API_KEY=lin_api_xxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+Add this export to your shell profile (`.zshrc`, `.bashrc`, or equivalent) so it is available every time you start Symphony.
+
+<Warning>
+  Your API key must belong to an account with membership in the Linear project you are pointing Symphony at. A key from an account that cannot see the project will result in an empty issue poll on every tick. Use a key from a human or bot account that has at minimum **Viewer** access to the project.
+</Warning>
+
+### Find your project slug
+
+The project slug is the short uppercase identifier that appears before the dash in every Linear issue URL. For example, in `https://linear.app/your-team/issue/PROJ-123` the slug is `PROJ`.
+
+You can also find it in **Settings → Project** or by looking at any issue in your target project — the identifier prefix is the slug.
+
+### Configure WORKFLOW.md with tracker settings
+
+Create or update `WORKFLOW.md` at the root of the repository that Symphony will operate on. Add a YAML frontmatter block with your tracker settings:
+
+```yaml
+---
+tracker:
+  kind: linear
+  api_key: $LINEAR_API_KEY
+  project_slug: PROJ
+  active_states: [Todo, In Progress]
+  terminal_states: [Done, Cancelled, Closed]
+polling:
+  interval_ms: 30000
+workspace:
+  root: ~/code/symphony-workspaces
+codex:
+  command: codex app-server
+server:
+  port: 4321
+---
+
+You are working on Linear issue {{ issue.identifier }}.
+Implement the task, validate the result, and stop at the required handoff state.
+```
+
+Replace `PROJ` with your actual project slug and `~/code/symphony-workspaces` with the directory where Symphony should create per-issue workspace directories.
+
+<Note>
+  Symphony polls Linear every 30 seconds by default. You can change this with `polling.interval_ms`. For example, set `interval_ms: 60000` to poll once per minute. Lower values increase Linear API usage; values below 10 seconds are not recommended.
+</Note>
+
+### Verify the connection
+
+Start Symphony from the repository root. The `--acknowledge-high-trust-preview` flag is required:
+
+```bash
+cd /path/to/your-repo
+symphony --acknowledge-high-trust-preview --port 4321
+```
+
+If you placed your `WORKFLOW.md` at a non-standard path, pass it as the first positional argument:
+
+```bash
+symphony ./config/WORKFLOW.md --acknowledge-high-trust-preview --port 4321
+```
+
+Watch the structured JSON log output on stderr. A successful Linear connection looks like:
+
+```json
+{"level":"info","event":"tracker_poll","project":"PROJ","eligible_count":3}
+```
+
+If you see `eligible_count: 0` and no issues are running, check that your `active_states` list matches the exact state names configured in your Linear workspace.
+
+</Steps>
+
+## Understanding issue states
+
+Symphony uses two state lists to decide what to do with each Linear issue:
+
+| Field | Purpose |
+|---|---|
+| `active_states` | Issues in these states are eligible to be picked up and dispatched to an agent. |
+| `terminal_states` | Issues that reach one of these states have their workspace cleaned up. |
+
+The defaults come from the spec:
+
+```yaml
+tracker:
+  active_states: [Todo, In Progress, In Review, Resume]
+  terminal_states: [Closed, Cancelled, Canceled, Duplicate, Done]
+```
+
+You can shrink or expand either list to match your team's exact workflow. For example, if your board uses `Backlog` as a staging state before `Todo`, you can add it:
+
+```yaml
+tracker:
+  active_states: [Backlog, Todo, In Progress]
+  terminal_states: [Done, Cancelled, Wont Fix]
+```
+
+<Note>
+  State names are case-sensitive and must match the names shown in your Linear workspace settings exactly. A typo in `active_states` will silently leave those issues unprocessed.
+</Note>
+
+<Tip>
+  If you want to test Symphony against a small slice of your board, create a dedicated Linear state like `Symphony Test` and add only that state to `active_states`. Remove it from the list when you are ready to run production issues.
+</Tip>

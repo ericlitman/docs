@@ -1,0 +1,220 @@
+---
+title: "POST /api/v1/intents — Operator Intent Verbs"
+sidebarTitle: "POST /api/v1/intents"
+description: "Send control verbs to specific issues: retry, stop, pause, resume, cancel, anchor, and more. Requires operator bearer token authentication."
+---
+
+The intents endpoint is the primary operator control surface for individual issues. Every action you take on a specific issue — retrying a stall, anchoring an issue to the top of the dispatch queue, releasing a park, or escalating to human — flows through this single endpoint as a typed verb with mandatory attribution. Each intent is written to the dispatcher journal as an immutable, sequenced entry, so every control action is auditable, replayable, and attributed to the operator who triggered it.
+
+## POST /api/v1/intents
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN`.
+
+The `Content-Type: application/json` header is required on all requests to this endpoint.
+
+### Request body
+
+<ParamField body="verb" type="string" required>
+  The control verb to apply. Issue-scoped verbs:
+
+  | Verb | Effect |
+  |------|--------|
+  | `park` | Park the issue, preventing further dispatch until released |
+  | `release` | Release a parked issue back into the dispatch queue |
+  | `anchor` | Pin the issue to a specific queue position (requires `anchor` payload) |
+  | `unanchor` | Remove a dispatch priority anchor |
+  | `halt` | Halt the issue — stronger than park, used by watchdog escalations |
+  | `retry_once` | Authorize one immediate retry of a failed run |
+  | `rework_with_hint` | Send the agent back to rework with an operator-supplied hint |
+  | `escalate_human` | Escalate to human review, stopping autonomous dispatch |
+  | `resume` | Authorize one continuation unit for a budget-paused run that has not parked |
+</ParamField>
+
+<ParamField body="issueIdentifier" type="string">
+  Human-readable issue key, e.g. `"PROJ-123"`. Provide this **or** `issueId` — not both. Accepts any string up to 256 characters. Use this when you know the Linear issue key.
+</ParamField>
+
+<ParamField body="issueId" type="string">
+  Internal issue UUID (e.g. `"a1b2c3d4-e5f6-7890-abcd-ef1234567890"`). Provide this **or** `issueIdentifier`. Useful when scripting against the UUID returned by `GET /api/v1/state`.
+</ParamField>
+
+<ParamField body="reason" type="string" required>
+  A human-readable explanation for the action. Required — it is stored in the dispatcher journal for audit purposes and rendered in Linear attribution comments. Maximum 2048 characters.
+</ParamField>
+
+<ParamField body="hint" type="string">
+  Additional context forwarded to the agent. Used with `rework_with_hint` to direct the agent toward a specific fix. Maximum 1024 characters.
+</ParamField>
+
+<ParamField body="stage" type="string">
+  Target a specific pipeline stage for the intent. Maximum 1024 characters.
+</ParamField>
+
+<ParamField body="fence" type="object">
+  Optimistic concurrency guard. Provide `{"expectedParkSeq": <number>}` to reject the intent if the issue has been re-parked or released since you read the state. Use the journal sequence from the most recent snapshot for the issue's park event.
+</ParamField>
+
+<ParamField body="anchor" type="object">
+  Required when `verb` is `"anchor"`. Specifies how and for how long to pin the issue.
+
+  <Expandable title="anchor fields">
+    <ParamField body="anchor.placement" type="object" required>
+      Where to place the issue in the dispatch queue. One of:
+      - `{"kind": "top"}` — highest priority
+      - `{"kind": "above", "issueIdentifier": "PROJ-456"}` — directly above a reference issue
+      - `{"kind": "below", "issueIdentifier": "PROJ-456"}` — directly below a reference issue
+    </ParamField>
+    <ParamField body="anchor.expiry" type="object" required>
+      When the anchor expires. One of:
+      - `{"kind": "until_merged"}` — expires when the issue is merged
+      - `{"kind": "until_date", "at": "<ISO timestamp>"}` — expires at a specific date/time
+    </ParamField>
+    <ParamField body="anchor.source" type="string">
+      Source of the anchor. Use `"api"` for direct API calls, `"symphonyctl"` for CLI invocations. Defaults to `"api"`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Response
+
+A successful intent returns `200 OK` with the result of the write:
+
+```json
+{
+  "status": "applied",
+  "detail": "Intent applied: park written to journal at sequence 1483.",
+  "sequence": 1483,
+  "verb": "park",
+  "issue_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "issue_identifier": "PROJ-123"
+}
+```
+
+<ResponseField name="status" type="string">
+  One of `"applied"`, `"no_op"`, or `"rejected_stale"`. `"no_op"` means the verb would not change state (idempotent). `"rejected_stale"` means the `fence.expectedParkSeq` did not match the current park generation.
+</ResponseField>
+
+<ResponseField name="sequence" type="number | null">
+  Journal sequence of the written intent entry. `null` for `"no_op"` results that produce no journal write.
+</ResponseField>
+
+---
+
+## Examples
+
+<CodeGroup>
+
+```bash Release a parked issue
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "release",
+    "issueIdentifier": "PROJ-123",
+    "reason": "Reviewed and approved — releasing back to dispatch queue"
+  }'
+```
+
+```bash Retry a stalled run
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "retry_once",
+    "issueIdentifier": "PROJ-123",
+    "reason": "Manual retry after reviewing stall in implementation stage"
+  }'
+```
+
+```bash Rework with a hint
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "rework_with_hint",
+    "issueIdentifier": "PROJ-456",
+    "reason": "Agent missed the error handling requirement",
+    "hint": "Make sure to wrap the database call in a try/catch and surface a typed error to the caller"
+  }'
+```
+
+```bash Anchor an issue to the top of the queue
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "anchor",
+    "issueIdentifier": "PROJ-789",
+    "reason": "Priority issue for sprint — needs to dispatch first",
+    "anchor": {
+      "placement": {"kind": "top"},
+      "expiry": {"kind": "until_merged"},
+      "source": "api"
+    }
+  }'
+```
+
+```bash Anchor above a reference issue
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "anchor",
+    "issueIdentifier": "PROJ-789",
+    "reason": "Must land before PROJ-800",
+    "anchor": {
+      "placement": {"kind": "above", "issueIdentifier": "PROJ-800"},
+      "expiry": {"kind": "until_date", "at": "2024-02-01T00:00:00Z"},
+      "source": "api"
+    }
+  }'
+```
+
+```bash Remove an anchor
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "unanchor",
+    "issueIdentifier": "PROJ-789",
+    "reason": "Sprint complete, restoring normal dispatch order"
+  }'
+```
+
+```bash Escalate to human review
+curl -fsS -X POST http://localhost:4321/api/v1/intents \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "verb": "escalate_human",
+    "issueIdentifier": "PROJ-321",
+    "reason": "Agent has attempted this three times — needs human judgment on the approach"
+  }'
+```
+
+</CodeGroup>
+
+## symphonyctl equivalents
+
+The `symphonyctl` CLI wraps this endpoint for common operations:
+
+```bash
+# Release a parked issue
+symphonyctl intent release --issue PROJ-123 --reason "Approved"
+
+# Rework with a hint
+symphonyctl intent rework_with_hint \
+  --issue PROJ-456 \
+  --reason "Wrong approach" \
+  --hint "Use the repository pattern, not direct DB calls"
+
+# Anchor to top of queue until merged
+symphonyctl anchor PROJ-789 --top --until-merged --reason "Sprint priority"
+
+# Remove anchor
+symphonyctl unanchor PROJ-789 --reason "Sprint complete"
+```
+
+<Warning>The `reason` field is required on every intent. It is written to the dispatcher journal and may appear in Linear comments as attribution. Omitting it returns a `400 invalid_request` error.</Warning>
+
+<Note>Both `issueIdentifier` (e.g. `"PROJ-123"`) and `issueId` (UUID) are accepted. `symphonyctl` automatically detects which format you supplied: a value matching the UUID pattern is sent as `issueId`; anything else is sent as `issueIdentifier`.</Note>

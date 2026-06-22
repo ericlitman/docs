@@ -1,0 +1,96 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "Mobilyze",
+  "theme": "luma",
+  "logo": {
+    "light": "https://media.brand.dev/8ac2a350-cfdc-4a65-90c1-b36868fb23de.png",
+    "dark": "https://media.brand.dev/8ac2a350-cfdc-4a65-90c1-b36868fb23de.png"
+  },
+  "favicon": "/favicon.svg",
+  "colors": {
+    "primary": "#0f1c32",
+    "light": "#7e8486",
+    "dark": "#babbbe"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/mobilyze-llc/symphony-ts"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/how-symphony-works",
+              "concepts/workflow-file",
+              "concepts/workspaces",
+              "concepts/orchestrator"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/workflow-reference",
+              "configuration/tracker",
+              "configuration/agent",
+              "configuration/hard-stops",
+              "configuration/environment-variables"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/linear-setup",
+              "guides/dashboard",
+              "guides/slack-notifications",
+              "guides/retry-and-recovery",
+              "guides/hooks"
+            ]
+          },
+          {
+            "group": "Troubleshooting",
+            "pages": [
+              "troubleshooting/common-errors",
+              "troubleshooting/faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CLI Reference",
+        "groups": [
+          {
+            "group": "symphony",
+            "pages": [
+              "cli/symphony",
+              "cli/symphonyctl"
+            ]
+          },
+          {
+            "group": "Operator API",
+            "pages": [
+              "api/overview",
+              "api/state",
+              "api/intents",
+              "api/pipeline",
+              "api/dispatch-fence"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

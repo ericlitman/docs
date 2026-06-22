@@ -1,0 +1,199 @@
+---
+title: "Pipeline Control: Pause, Resume, and Stop"
+sidebarTitle: "Pipeline Control"
+description: "Pause the Symphony dispatch loop, resume it, or trigger an emergency hard stop using the pipeline control API endpoints. All routes require operator auth."
+---
+
+These endpoints control the Symphony pipeline as a whole rather than individual issues. Use them when you need to halt all new work — for scheduled maintenance, a hotfix window, or an emergency — without targeting a specific issue. All three control endpoints require operator bearer token authentication. The status endpoint is read-only and open to all callers.
+
+<Warning>The stop endpoint (`POST /api/v1/pipeline/stop`) terminates all running agents immediately using process signals. Use pause for graceful halts — running agents will finish their current turn before the dispatch loop stops accepting new work.</Warning>
+
+---
+
+## POST /api/v1/pipeline/pause
+
+Stop the dispatch loop. Any agent turns already in flight will complete normally, but no new issues will be dispatched until you call resume. Use this for planned maintenance or when you want to inspect the queue before allowing more work to proceed.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN` and `Content-Type: application/json`.
+
+```bash
+curl -fsS -X POST http://localhost:4321/api/v1/pipeline/pause \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{"reason": "Scheduled maintenance window"}'
+```
+
+**Request body**
+
+<ParamField body="reason" type="string">
+  Human-readable explanation for the pause. Written to the dispatcher journal with operator attribution. If omitted, defaults to `"pipeline pause requested via dashboard"`. Maximum 2048 characters.
+</ParamField>
+
+**Response** — `200 OK` with the current pipeline status:
+
+```json
+{
+  "paused": true,
+  "local_pause": {
+    "active": true,
+    "since": "2024-01-15T11:00:00.000Z",
+    "reason": "Scheduled maintenance window",
+    "actor": {
+      "kind": "operator",
+      "host": "your-hostname",
+      "session": "dashboard"
+    },
+    "set_by_sequence": 1490,
+    "halt_view": {
+      "status": "created",
+      "issue_identifier": null,
+      "issue_title": null,
+      "error_message": null
+    }
+  },
+  "issues": []
+}
+```
+
+---
+
+## POST /api/v1/pipeline/resume
+
+Resume the dispatch loop after a pause. New issues will begin dispatching on the next scheduler tick.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN` and `Content-Type: application/json`.
+
+```bash
+curl -fsS -X POST http://localhost:4321/api/v1/pipeline/resume \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{"reason": "Maintenance complete, resuming normal dispatch"}'
+```
+
+**Request body**
+
+<ParamField body="reason" type="string">
+  Human-readable explanation for resuming. Defaults to `"pipeline resume requested via dashboard"` if omitted. Maximum 2048 characters.
+</ParamField>
+
+**Response** — `200 OK` with the updated pipeline status showing `paused: false`.
+
+---
+
+## POST /api/v1/pipeline/stop
+
+Emergency hard stop. Terminates all currently running agents with process signals and permanently stops dispatch until Symphony is restarted. This is not a graceful pause — use it only when you need all agent activity to cease immediately.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN` and `Content-Type: application/json`.
+
+```bash
+curl -fsS -X POST http://localhost:4321/api/v1/pipeline/stop \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{"reason": "Critical issue detected — emergency stop"}'
+```
+
+**Request body**
+
+<ParamField body="reason" type="string">
+  Required explanation for the emergency stop. Defaults to `"emergency stop requested via dashboard"` if omitted, but you should always supply a meaningful reason for the audit trail. Maximum 2048 characters.
+</ParamField>
+
+**Response** — `200 OK` with stop status and a list of interrupted issues:
+
+```json
+{
+  "status": "applied",
+  "detail": "Emergency stop applied. 2 running agents interrupted.",
+  "sequence": 1495,
+  "interrupted_issues": [
+    {
+      "issue_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "issue_identifier": "PROJ-123",
+      "stage": "implementation",
+      "attempt": 1,
+      "cleanup_status": "confirmed",
+      "cleanup_status_reason": "Process group terminated successfully."
+    }
+  ],
+  "stop_requests": []
+}
+```
+
+<Tip>After an emergency stop, check `GET /api/v1/state` to confirm `emergency_stop` is non-null. The `interrupted_issues` array shows cleanup status for each terminated agent. Symphony must be restarted to clear an emergency stop.</Tip>
+
+---
+
+## GET /api/v1/pipeline/status
+
+Read the current pipeline pause and emergency stop state. No authentication required.
+
+```bash
+curl http://localhost:4321/api/v1/pipeline/status
+```
+
+**Response fields**
+
+<ResponseField name="paused" type="boolean">
+  `true` when the dispatch loop is paused (either via pause endpoint or emergency stop).
+</ResponseField>
+
+<ResponseField name="local_pause" type="object | null">
+  Non-null when a graceful pause is active. Contains `active`, `since`, `reason`, `actor`, `set_by_sequence`, and a `halt_view` status object.
+</ResponseField>
+
+<ResponseField name="emergency_stop" type="object | null">
+  Non-null when an emergency stop is active. Contains `active`, `since`, `reason`, `set_by_sequence`, and the list of `interrupted_issues`.
+</ResponseField>
+
+<ResponseField name="issues" type="array">
+  Issues currently tracked by the pipeline controller.
+</ResponseField>
+
+---
+
+## GET /api/v1/operator/whoami
+
+Verify operator authentication and return the resolved actor identity. Use this as a connectivity and auth preflight before running any mutating commands.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN`.
+
+```bash
+curl -fsS \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  http://localhost:4321/api/v1/operator/whoami
+```
+
+**Response** — `200 OK`:
+
+```json
+{
+  "actor": {
+    "kind": "operator",
+    "host": "your-hostname",
+    "session": "dashboard"
+  }
+}
+```
+
+---
+
+## symphonyctl equivalents
+
+The `symphonyctl` CLI provides direct wrappers for all pipeline control operations:
+
+```bash
+# Pause the pipeline
+symphonyctl pause --reason "Maintenance window"
+
+# Resume the pipeline
+symphonyctl resume --reason "Maintenance complete"
+
+# Emergency stop (requires --hard flag)
+symphonyctl stop --hard --reason "Critical issue detected"
+
+# Verify operator auth
+symphonyctl preflight
+```
+
+<Note>All three pipeline control endpoints require `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN`. Configure this token before exposing the dashboard outside the loopback interface.</Note>

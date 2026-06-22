@@ -1,0 +1,185 @@
+---
+title: "Dispatch Fence: Restrict Issues Eligible for Dispatch"
+sidebarTitle: "Dispatch Fence"
+description: "Set a positive dispatch allowlist to restrict Symphony to only running specific issues, then remove the fence to resume normal dispatch across the full project."
+---
+
+A dispatch fence is a positive allowlist that restricts Symphony to only dispatching a specific set of issues. While a fence is active, no issue outside the listed identifiers will be picked up by the dispatch loop — even if it is in an active Linear state and would normally be eligible. This makes fences useful for focused sprints, canary testing, and safe rollouts where you want precise control over which work proceeds before opening the floodgates.
+
+Setting a new fence atomically replaces any existing fence. Removing the fence with `DELETE` restores normal dispatch across the full issue set immediately.
+
+<Warning>While a fence is active, no issues outside the fence list will be dispatched, even if they are in an active state in Linear. Issues that were running when you set the fence will continue until they complete or stall; the fence only affects new dispatch decisions.</Warning>
+
+---
+
+## POST /api/v1/dispatch-fence
+
+Set the dispatch fence to a specific list of issues. All issues not in the list are excluded from dispatch until the fence is cleared.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN` and `Content-Type: application/json`.
+
+```bash
+curl -fsS -X POST http://localhost:4321/api/v1/dispatch-fence \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN" \
+  --data '{
+    "issue_identifiers": ["PROJ-101", "PROJ-102", "PROJ-103"],
+    "source": "api",
+    "reason": "Focused sprint on authentication work"
+  }'
+```
+
+### Request body
+
+<ParamField body="issue_identifiers" type="string[]" required>
+  List of issue identifiers (e.g. `["PROJ-101", "PROJ-102"]`) to allow through the fence. Must contain at least one identifier and no more than 50. Each identifier must be between 1 and 256 characters.
+</ParamField>
+
+<ParamField body="source" type="string">
+  Source of the fence request. Use `"api"` for direct API calls and `"symphonyctl"` for CLI invocations. Defaults to `"api"`. Used in journal attribution.
+</ParamField>
+
+<ParamField body="reason" type="string">
+  Human-readable explanation for setting the fence. Written to the dispatcher journal for the audit trail. Maximum 2048 characters.
+</ParamField>
+
+### Response — `200 OK`
+
+```json
+{
+  "status": "applied",
+  "detail": "Dispatch fence set to 3 issues.",
+  "sequence": 1501
+}
+```
+
+<ResponseField name="status" type="string">
+  `"applied"` when the fence was set, `"no_op"` if an identical fence was already active.
+</ResponseField>
+
+<ResponseField name="sequence" type="number | null">
+  Journal sequence of the fence write event. `null` for `"no_op"` results.
+</ResponseField>
+
+---
+
+## DELETE /api/v1/dispatch-fence
+
+Remove the active dispatch fence and restore normal dispatch across all eligible issues.
+
+Requires `Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN`.
+
+```bash
+curl -fsS -X DELETE http://localhost:4321/api/v1/dispatch-fence \
+  -H "Authorization: Bearer $SYMPHONY_OPERATOR_TOKEN"
+```
+
+No request body is needed. The fence is cleared atomically on the next dispatch cycle.
+
+### Response — `200 OK`
+
+```json
+{
+  "status": "applied",
+  "detail": "Dispatch fence cleared.",
+  "sequence": 1508
+}
+```
+
+If no fence was active, the response returns `"status": "no_op"`.
+
+---
+
+## Checking fence status
+
+The active fence is visible in `GET /api/v1/state` under the `dispatch_fence` key:
+
+```bash
+curl http://localhost:4321/api/v1/state | jq .dispatch_fence
+```
+
+```json
+{
+  "active": true,
+  "issue_identifiers": ["PROJ-101", "PROJ-102", "PROJ-103"],
+  "source": "api",
+  "set_at": "2024-01-15T09:00:00.000Z",
+  "set_by_sequence": 1501,
+  "clearing": null,
+  "excluded_issue_identifiers": ["PROJ-200", "PROJ-201"]
+}
+```
+
+<ResponseField name="issue_identifiers" type="string[]">
+  The allowlisted identifiers currently in the fence.
+</ResponseField>
+
+<ResponseField name="excluded_issue_identifiers" type="string[]">
+  Issues that are eligible (in Linear) but excluded by the fence. Useful for confirming which issues are being held back.
+</ResponseField>
+
+<ResponseField name="set_at" type="string">
+  ISO timestamp when the fence was set.
+</ResponseField>
+
+<ResponseField name="set_by_sequence" type="number | null">
+  Journal sequence of the fence write event.
+</ResponseField>
+
+---
+
+## symphonyctl equivalents
+
+The `symphonyctl` CLI provides direct wrappers for fence management:
+
+```bash
+# Set a fence to two issues
+symphonyctl fence PROJ-101 PROJ-102 \
+  --reason "Focused sprint on authentication work"
+
+# Set a fence to a single canary issue
+symphonyctl fence PROJ-101 \
+  --reason "Canary test before enabling full backlog"
+
+# Remove the fence and restore normal dispatch
+symphonyctl unfence
+```
+
+<Note>Setting a new fence replaces any existing fence atomically. To add issues to an existing fence, include all desired identifiers — both the existing ones and the new ones — in the `POST` body. There is no partial-update operation.</Note>
+
+---
+
+## Common use cases
+
+<Expandable title="Focused sprint">
+  During a sprint, you may want Symphony to only work on a specific set of tickets. Set a fence to the sprint's issue list at the start and clear it when the sprint ends.
+
+  ```bash
+  symphonyctl fence PROJ-101 PROJ-102 PROJ-103 PROJ-104 \
+    --reason "Q1 sprint: auth and billing work only"
+  ```
+</Expandable>
+
+<Expandable title="Canary testing">
+  When deploying Symphony to a new project or after a significant configuration change, start with a single low-risk ticket to validate behavior before enabling the full backlog.
+
+  ```bash
+  symphonyctl fence PROJ-001 \
+    --reason "Canary: validating Symphony config on new repo before enabling full backlog"
+  ```
+</Expandable>
+
+<Expandable title="Safe rollout during initial setup">
+  Gate dispatch during initial setup so you can review the first few completed issues before increasing throughput. Clear the fence incrementally as confidence grows.
+
+  ```bash
+  # Start with one issue
+  symphonyctl fence PROJ-010 --reason "Initial setup: first test issue"
+
+  # After review, expand to three
+  symphonyctl fence PROJ-010 PROJ-011 PROJ-012 --reason "Validated first run, expanding to 3"
+
+  # When ready, remove fence entirely
+  symphonyctl unfence
+  ```
+</Expandable>

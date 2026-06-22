@@ -1,0 +1,117 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Symphony",
+  "projectDescription": "A TypeScript CLI and orchestration service that reads issues from Linear, creates isolated per-issue workspaces, and autonomously runs coding agents to implement the work.",
+  "theme": "luma",
+  "primaryColor": "#0f1c32",
+  "lightColor": "#7e8486",
+  "darkColor": "#babbbe",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/how-symphony-works",
+              "concepts/workflow-file",
+              "concepts/workspaces",
+              "concepts/orchestrator"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/workflow-reference",
+              "configuration/tracker",
+              "configuration/agent",
+              "configuration/hard-stops",
+              "configuration/environment-variables"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/linear-setup",
+              "guides/dashboard",
+              "guides/slack-notifications",
+              "guides/retry-and-recovery",
+              "guides/hooks"
+            ]
+          },
+          {
+            "group": "Troubleshooting",
+            "pages": [
+              "troubleshooting/common-errors",
+              "troubleshooting/faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CLI Reference",
+        "groups": [
+          {
+            "group": "symphony",
+            "pages": [
+              "cli/symphony",
+              "cli/symphonyctl"
+            ]
+          },
+          {
+            "group": "Operator API",
+            "pages": [
+              "api/overview",
+              "api/state",
+              "api/intents",
+              "api/pipeline",
+              "api/dispatch-fence"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Polls Linear for eligible issues and dispatches autonomous coding-agent runs",
+    "Creates deterministic, isolated per-issue workspaces",
+    "Repository-owned workflow configuration via WORKFLOW.md",
+    "Live web dashboard with server-sent event updates",
+    "Operator control surface: pause, resume, stop, anchor, and intent verbs via symphonyctl",
+    "Configurable concurrency, retries, and exponential back-off",
+    "Hard-stop guardrails: token budgets, dollar ceilings, and iteration limits",
+    "Continuous feedback (decorrelated inner-loop review) alongside terminal gates",
+    "Slack and webhook notifications for pipeline events",
+    "Structured JSON logging for observability"
+  ],
+  "publicApiSurface": [
+    "symphony [WORKFLOW.md] --acknowledge-high-trust-preview [--port <n>] [--logs-root <path>]",
+    "symphonyctl state",
+    "symphonyctl preflight",
+    "symphonyctl intent <verb> --issue <id> --reason <text>",
+    "symphonyctl anchor <issue> (--top|--above|--below) (--until-merged|--until <date>)",
+    "symphonyctl unanchor <issue>",
+    "symphonyctl pause / resume / stop --hard",
+    "symphonyctl fence <issue...> / unfence",
+    "GET /api/v1/state",
+    "GET /api/v1/state/delta",
+    "GET /api/v1/events (SSE)",
+    "POST /api/v1/intents",
+    "POST /api/v1/pipeline/pause",
+    "POST /api/v1/pipeline/resume",
+    "POST /api/v1/pipeline/stop",
+    "POST /api/v1/dispatch-fence",
+    "DELETE /api/v1/dispatch-fence",
+    "GET /api/v1/operator/whoami",
+    "WORKFLOW.md front-matter: tracker, polling, workspace, hooks, agent, runner, codex, hard_stops, server, observability, continuous_feedback"
+  ]
+}
